@@ -166,6 +166,7 @@
     <nav>
       <a href="{{ url_for('overview') }}" class="{{ 'active' if request.endpoint == 'overview' }}">Overview</a>
       <a href="{{ url_for('jobs') }}" class="{{ 'active' if request.endpoint in ('jobs','job') }}">Postings</a>
+      <a href="{{ url_for('coverage') }}" class="{{ 'active' if request.endpoint == 'coverage' }}">Coverage</a>
       <a href="{{ url_for('applications') }}" class="{{ 'active' if request.endpoint in ('applications','application') }}">Applications</a>
       <a href="{{ url_for('outreach') }}" class="{{ 'active' if request.endpoint == 'outreach' }}">Outreach</a>
       <a href="{{ url_for('cvs_page') }}" class="{{ 'active' if request.endpoint == 'cvs_page' }}">CVs</a>

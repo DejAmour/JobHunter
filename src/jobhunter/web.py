@@ -13,12 +13,12 @@ from __future__ import annotations
 import sqlite3
 import tomllib
 from contextlib import contextmanager
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from flask import Flask, abort, jsonify, redirect, render_template, request, send_file, url_for
 
-from . import cv, db, screening
+from . import accounts, cv, db, resolve, runs, screening, sessions
 
 _CV_CACHE: dict[tuple, str] = {}
 
@@ -95,8 +95,46 @@ def _load_config(path: Path) -> dict:
 def create_app(store: Path, config_path: Path) -> Flask:
     app = Flask(__name__)
     db.init(store)
+    runs.recover_orphaned(store)
     config = _load_config(config_path)
     cvs = list(config.get("search", {}).get("cv_variants", []) or [])
+    home = store.parent
+
+    def _cutoff_date(days_param: str) -> str:
+        """ISO date cutoff for freshness filters ('14', '7', '30', or 'all')."""
+        if days_param == "all":
+            return ""
+        try:
+            n = int(days_param)
+            if n <= 0:
+                return ""
+        except ValueError:
+            n = 14
+        return (datetime.now(UTC).date() - timedelta(days=n)).isoformat()
+
+    def _classify_job(row) -> tuple[resolve.Classification, str]:
+        resolved = ""
+        closed = False
+        try:
+            resolved = row["resolved_url"] or ""
+        except (KeyError, IndexError):
+            pass
+        try:
+            closed = bool(row["closed"])
+        except (KeyError, IndexError):
+            pass
+        classified = resolve.classify(row["url"] or "", resolved_url=resolved, closed=closed)
+        has_account = False
+        has_session = False
+        if classified.needs_account:
+            if classified.category == "known_ats":
+                has_account = accounts.for_url(home, classified.url) is not None
+            elif classified.category == "account_board" and classified.board:
+                has_session = sessions.path_for(classified.board, home).is_file()
+        bucket = resolve.coverage_bucket(
+            classified, has_account=has_account, has_session=has_session
+        )
+        return classified, bucket
 
     @app.context_processor
     def inject() -> dict:
@@ -184,6 +222,26 @@ def create_app(store: Path, config_path: Path) -> Flask:
                 """
             ).fetchone()
             cvs_count = connection.execute("SELECT COUNT(*) n FROM cv_versions").fetchone()["n"]
+            cutoff_14 = _cutoff_date("14")
+            apply_recent = connection.execute(
+                """
+                SELECT * FROM jobs
+                WHERE decision = 'apply'
+                  AND COALESCE(listed_date(posted_at, discovered_at), substr(discovered_at, 1, 10)) >= ?
+                """,
+                (cutoff_14,),
+            ).fetchall()
+
+        coverage_counts = {
+            "can-fill-now": 0,
+            "needs-account": 0,
+            "aggregator-only": 0,
+            "closed": 0,
+            "unknown": 0,
+        }
+        for row in apply_recent:
+            _, bucket = _classify_job(row)
+            coverage_counts[bucket] = coverage_counts.get(bucket, 0) + 1
 
         return render_template(
             "overview.html",
@@ -197,6 +255,8 @@ def create_app(store: Path, config_path: Path) -> Flask:
             outreach=outreach,
             cvs_count=cvs_count,
             last_run=last_run,
+            coverage_counts=coverage_counts,
+            coverage_total=len(apply_recent),
         )
 
     # --- jobs -------------------------------------------------------------
@@ -209,11 +269,18 @@ def create_app(store: Path, config_path: Path) -> Flask:
         senior = request.args.get("senior", "")
         agency = request.args.get("agency", "")
         sort = request.args.get("sort", "")
+        days = request.args.get("days", "14")
+        if days not in ("7", "14", "30", "all"):
+            days = "14"
         page = max(1, int(request.args.get("page", 1) or 1))
         per_page = 75
 
         where = " WHERE 1 = 1"
         params: list = []
+        cutoff = _cutoff_date(days)
+        if cutoff:
+            where += " AND COALESCE(listed_date(posted_at, discovered_at), substr(discovered_at, 1, 10)) >= ?"
+            params.append(cutoff)
         if decision:
             where += " AND decision = ?"
             params.append(decision)
@@ -233,9 +300,10 @@ def create_app(store: Path, config_path: Path) -> Flask:
         # person reading a job ad; "found" is when discovery first saw it. They
         # differ: a role found today may have been listed three weeks ago.
         ORDERS = {
-            "": (
+            "best": (
                 " ORDER BY CASE decision WHEN 'apply' THEN 0 WHEN 'ask' THEN 1 ELSE 2 END,"
-                " coverage DESC NULLS LAST, company, title"
+                " coverage DESC NULLS LAST,"
+                " listed_date(posted_at, discovered_at) DESC NULLS LAST, company, title"
             ),
             "newest": (
                 " ORDER BY listed_date(posted_at, discovered_at) DESC NULLS LAST,"
@@ -248,7 +316,13 @@ def create_app(store: Path, config_path: Path) -> Flask:
             "found": " ORDER BY discovered_at DESC, id DESC",
             "company": " ORDER BY company COLLATE NOCASE ASC, title COLLATE NOCASE ASC",
         }
-        order = ORDERS.get(sort, ORDERS[""])
+        if not sort or sort not in ORDERS:
+            sort = "best"
+        # An explicit "newest" sort keeps its own order; otherwise apply-first,
+        # then best coverage, then newest is the default reading order.
+        order = ORDERS[sort] if sort != "best" else ORDERS["best"]
+        if not request.args.get("sort"):
+            sort = ""
 
         with _connect(store) as connection:
             total = connection.execute(f"SELECT COUNT(1) n FROM jobs{where}", params).fetchone()["n"]
@@ -269,7 +343,7 @@ def create_app(store: Path, config_path: Path) -> Flask:
             "jobs.html", jobs=rows, decision=decision, country=country, query=query,
             senior=senior, agency=agency, applied=applied, page=page, pages=pages, total=total,
             first=(page - 1) * per_page + 1, last=min(page * per_page, total),
-            is_agency=is_agency, sort=sort, discovery=discovery,
+            is_agency=is_agency, sort=sort, discovery=discovery, days=days,
         )
 
     @app.get("/jobs/<int:job_id>")
@@ -300,8 +374,12 @@ def create_app(store: Path, config_path: Path) -> Flask:
 
         from . import runs
 
-        run = runs.get(request.args.get("run", "")) or runs.active_for(job_id)
-        from . import resolve
+        run = runs.get(request.args.get("run", ""), store=store) or runs.latest_for(store, job_id)
+        classified, bucket = _classify_job(row)
+        has_board_session = bool(
+            classified.board and sessions.path_for(classified.board, home).is_file()
+        )
+        session_run = runs.get(request.args.get("session_run", ""), store=store)
 
         return render_template(
             "job.html",
@@ -313,8 +391,12 @@ def create_app(store: Path, config_path: Path) -> Flask:
             missing=missing,
             agency=is_agency(row["company"]),
             run=run,
-            can_fill=(row["url"] or "").startswith("http"),
-            handoff=resolve.looks_like_aggregator(row["url"] or ""),
+            can_fill=bool(db.effective_url(row).startswith("http")),
+            classification=classified,
+            bucket=bucket,
+            session_present=has_board_session,
+            session_run=session_run,
+            effective_url=db.effective_url(row),
         )
 
     @app.post("/jobs/<int:job_id>/decision")
@@ -339,9 +421,13 @@ def create_app(store: Path, config_path: Path) -> Flask:
         from . import runs
 
         with _connect(store) as connection:
-            row = connection.execute("SELECT id FROM jobs WHERE id = ?", (job_id,)).fetchone()
+            row = connection.execute("SELECT * FROM jobs WHERE id = ?", (job_id,)).fetchone()
         if row is None:
             abort(404)
+
+        ats_override = request.form.get("ats", "").strip().lower()
+        if ats_override and ats_override not in (resolve.SUPPORTED_FILLERS | {"generic"}):
+            ats_override = ""
 
         run = runs.start_fill(
             store,
@@ -351,9 +437,99 @@ def create_app(store: Path, config_path: Path) -> Flask:
             advance=request.form.get("advance") == "1",
             submit=request.form.get("submit") == "1",
             hold=request.form.get("hold") == "1",
-            ats=request.form.get("ats", "").strip(),
+            ats=ats_override,
         )
         return redirect(url_for("job", job_id=job_id, run=run.id))
+
+    @app.post("/jobs/<int:job_id>/resolve")
+    def resolve_destination(job_id: int):
+        """Save the employer URL a human found by following an aggregator listing."""
+        destination = (request.form.get("resolved_url") or "").strip()
+        if destination and not destination.startswith(("http://", "https://")):
+            abort(400)
+        with _connect(store) as connection:
+            row = connection.execute("SELECT id FROM jobs WHERE id = ?", (job_id,)).fetchone()
+            if row is None:
+                abort(404)
+            if destination:
+                db.set_resolved_url(connection, job_id, destination)
+            else:
+                connection.execute("UPDATE jobs SET resolved_url = '' WHERE id = ?", (job_id,))
+        return redirect(url_for("job", job_id=job_id))
+
+    @app.post("/jobs/<int:job_id>/closed")
+    def toggle_closed(job_id: int):
+        closed = request.form.get("closed") == "1"
+        with _connect(store) as connection:
+            row = connection.execute("SELECT id FROM jobs WHERE id = ?", (job_id,)).fetchone()
+            if row is None:
+                abort(404)
+            db.mark_closed(connection, job_id, closed)
+        return redirect(request.form.get("next") or url_for("job", job_id=job_id))
+
+    @app.get("/coverage")
+    def coverage():
+        """Every apply job, with what it needs next and what last happened."""
+        days = request.args.get("days", "14")
+        if days not in ("7", "14", "30", "all"):
+            days = "14"
+        cutoff = _cutoff_date(days)
+        sql = "SELECT * FROM jobs WHERE decision = 'apply'"
+        params: list = []
+        if cutoff:
+            sql += (
+                " AND COALESCE(listed_date(posted_at, discovered_at),"
+                " substr(discovered_at, 1, 10)) >= ?"
+            )
+            params.append(cutoff)
+        sql += (
+            " ORDER BY COALESCE(listed_date(posted_at, discovered_at),"
+            " substr(discovered_at, 1, 10)) DESC, coverage DESC NULLS LAST, id DESC"
+        )
+
+        with _connect(store) as connection:
+            rows = connection.execute(sql, params).fetchall()
+            applied = {
+                row["job_id"] for row in connection.execute("SELECT job_id FROM applications")
+            }
+
+        latest_runs = runs.latest_by_job(store)
+        groups: dict[str, list[dict]] = {
+            "can-fill-now": [],
+            "needs-account": [],
+            "aggregator-only": [],
+            "closed": [],
+            "unknown": [],
+        }
+        for row in rows:
+            classified, bucket = _classify_job(row)
+            groups.setdefault(bucket, []).append(
+                {
+                    "job": row,
+                    "classification": classified,
+                    "run": latest_runs.get(int(row["id"])),
+                    "applied": int(row["id"]) in applied,
+                }
+            )
+
+        return render_template(
+            "coverage.html",
+            groups=groups,
+            days=days,
+            total=len(rows),
+            sessions_status=sessions.status_all(home),
+            active_sessions=[run for run in runs.recent(20) if run.kind == "session"],
+        )
+
+    @app.post("/sessions/<site>/login")
+    def start_session_login(site: str):
+        """Open a headed browser so the human can sign in and save cookies."""
+        if site not in sessions.SITES:
+            abort(404)
+        run = runs.start_session_login(site, home, store=store)
+        target = request.form.get("next") or url_for("coverage")
+        separator = "&" if "?" in target else "?"
+        return redirect(f"{target}{separator}session_run={run.id}")
 
     @app.post("/discover")
     def start_discovery():
@@ -377,7 +553,7 @@ def create_app(store: Path, config_path: Path) -> Flask:
     def run_status(run_id: str):
         from . import runs
 
-        run = runs.get(run_id)
+        run = runs.get(run_id, store=store)
         if run is None:
             abort(404)
         return jsonify(run.as_dict())
@@ -387,17 +563,21 @@ def create_app(store: Path, config_path: Path) -> Flask:
         """The human is finished with the open browser; let the run close it."""
         from . import runs
 
-        run = runs.get(run_id)
+        run = runs.get(run_id, store=store)
         if run is None:
             abort(404)
         run.release.set()
+        if run.status == "waiting":
+            run.status = "running"
+            run.message = "saving and closing the browser"
+            runs.save_run(store, run)
         return jsonify(run.as_dict())
 
     @app.get("/runs/<run_id>/screenshot")
     def run_screenshot(run_id: str):
         from . import runs
 
-        run = runs.get(run_id)
+        run = runs.get(run_id, store=store)
         if run is None or not run.screenshot:
             abort(404)
         return send_file(run.screenshot)

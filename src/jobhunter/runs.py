@@ -12,6 +12,7 @@ just passes its own waiter.
 
 from __future__ import annotations
 
+import json
 import threading
 import time
 import uuid
@@ -31,7 +32,8 @@ class Run:
     id: str
     job_id: int
     kind: str = "fill"
-    status: str = "queued"  # queued | running | waiting | done | failed
+    status: str = "queued"  # queued | running | waiting | done | failed | interrupted
+    outcome: str = ""
     message: str = ""
     title: str = ""
     company: str = ""
@@ -71,6 +73,7 @@ class Run:
             "job_id": self.job_id,
             "kind": self.kind,
             "status": self.status,
+            "outcome": self.outcome,
             "message": self.message,
             "title": self.title,
             "company": self.company,
@@ -96,9 +99,192 @@ _RUNS: dict[str, Run] = {}
 _LOCK = threading.Lock()
 
 
-def get(run_id: str) -> Run | None:
+def save_run(store: Path | None, run: Run) -> None:
+    """Persist a run snapshot into SQLite so reload/restart never loses it."""
+    if store is None:
+        return
+    payload = json.dumps(
+        {
+            "steps": list(run.steps),
+            "filled": list(run.filled),
+            "empty_answers": list(run.empty_answers),
+            "answered": [list(pair) for pair in run.answered],
+            "review": [list(pair) for pair in run.review],
+            "required_left": list(run.required_left),
+            "notes": list(run.notes),
+            "lines": list(run.lines[-200:]),
+        },
+        ensure_ascii=False,
+    )
+    try:
+        with db.connect(store) as connection:
+            connection.execute(
+                """
+                INSERT INTO runs (
+                    id, job_id, kind, status, outcome, message, title, company,
+                    variant, market, payload, screenshot, trace, submitted,
+                    error, started_at, finished_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(id) DO UPDATE SET
+                    status = excluded.status,
+                    outcome = excluded.outcome,
+                    message = excluded.message,
+                    title = excluded.title,
+                    company = excluded.company,
+                    variant = excluded.variant,
+                    market = excluded.market,
+                    payload = excluded.payload,
+                    screenshot = excluded.screenshot,
+                    trace = excluded.trace,
+                    submitted = excluded.submitted,
+                    error = excluded.error,
+                    finished_at = excluded.finished_at
+                """,
+                (
+                    run.id,
+                    run.job_id,
+                    run.kind,
+                    run.status,
+                    run.outcome,
+                    run.message,
+                    run.title,
+                    run.company,
+                    run.variant,
+                    run.market,
+                    payload,
+                    run.screenshot,
+                    run.trace,
+                    1 if run.submitted else 0,
+                    run.error,
+                    run.started,
+                    run.finished,
+                ),
+            )
+    except Exception:  # noqa: BLE001 - persistence must not crash a worker
+        pass
+
+
+def _row_to_run(row) -> Run:
+    try:
+        data = json.loads(row["payload"] or "{}")
+    except ValueError:
+        data = {}
+    return Run(
+        id=str(row["id"]),
+        job_id=int(row["job_id"] or 0),
+        kind=str(row["kind"] or "fill"),
+        status=str(row["status"] or "done"),
+        outcome=str(row["outcome"] or ""),
+        message=str(row["message"] or ""),
+        title=str(row["title"] or ""),
+        company=str(row["company"] or ""),
+        variant=str(row["variant"] or ""),
+        market=str(row["market"] or ""),
+        steps=list(data.get("steps") or []),
+        filled=list(data.get("filled") or []),
+        empty_answers=list(data.get("empty_answers") or []),
+        answered=[tuple(pair) for pair in (data.get("answered") or []) if len(pair) == 2],
+        review=[tuple(pair) for pair in (data.get("review") or []) if len(pair) == 2],
+        required_left=list(data.get("required_left") or []),
+        notes=list(data.get("notes") or []),
+        screenshot=str(row["screenshot"] or ""),
+        trace=str(row["trace"] or ""),
+        submitted=bool(row["submitted"]),
+        error=str(row["error"] or ""),
+        started=float(row["started_at"] or 0.0),
+        finished=float(row["finished_at"]) if row["finished_at"] is not None else None,
+        lines=list(data.get("lines") or []),
+    )
+
+
+def recover_orphaned(store: Path) -> int:
+    """Mark any active runs left behind by a previous server process as interrupted."""
     with _LOCK:
-        return _RUNS.get(run_id)
+        live_ids = set(_RUNS.keys())
+    with db.connect(store) as connection:
+        rows = connection.execute(
+            "SELECT id FROM runs WHERE status IN ('queued', 'running', 'waiting')"
+        ).fetchall()
+        orphans = [str(row["id"]) for row in rows if str(row["id"]) not in live_ids]
+        if not orphans:
+            return 0
+        now_ts = time.time()
+        for run_id in orphans:
+            connection.execute(
+                """
+                UPDATE runs
+                SET status = 'interrupted',
+                    outcome = 'interrupted',
+                    message = 'interrupted by server restart',
+                    finished_at = COALESCE(finished_at, ?)
+                WHERE id = ?
+                """,
+                (now_ts, run_id),
+            )
+    return len(orphans)
+
+
+def get(run_id: str, *, store: Path | None = None) -> Run | None:
+    if not run_id:
+        return None
+    with _LOCK:
+        found = _RUNS.get(run_id)
+    if found is not None or store is None:
+        return found
+    try:
+        with db.connect(store) as connection:
+            row = connection.execute("SELECT * FROM runs WHERE id = ?", (run_id,)).fetchone()
+        return _row_to_run(row) if row is not None else None
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def latest_for(store: Path, job_id: int) -> Run | None:
+    """Most recent fill run for a job, from memory if active else from SQLite."""
+    active = active_for(job_id)
+    if active is not None:
+        return active
+    try:
+        with db.connect(store) as connection:
+            row = connection.execute(
+                "SELECT * FROM runs WHERE job_id = ? AND kind = 'fill' ORDER BY started_at DESC LIMIT 1",
+                (job_id,),
+            ).fetchone()
+        return _row_to_run(row) if row is not None else None
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def latest_by_job(store: Path) -> dict[int, Run]:
+    """Map every job_id with fill history to its latest Run."""
+    result: dict[int, Run] = {}
+    try:
+        with db.connect(store) as connection:
+            rows = connection.execute(
+                """
+                SELECT r.* FROM runs r
+                JOIN (
+                    SELECT job_id, MAX(started_at) AS latest
+                    FROM runs
+                    WHERE kind = 'fill' AND job_id > 0
+                    GROUP BY job_id
+                ) m ON r.job_id = m.job_id AND r.started_at = m.latest
+                WHERE r.kind = 'fill'
+                """
+            ).fetchall()
+        for row in rows:
+            run = _row_to_run(row)
+            result[run.job_id] = run
+    except Exception:  # noqa: BLE001
+        pass
+    with _LOCK:
+        for run in _RUNS.values():
+            if run.kind == "fill" and run.job_id > 0:
+                existing = result.get(run.job_id)
+                if existing is None or run.started >= existing.started:
+                    result[run.job_id] = run
+    return result
 
 
 def active_for(job_id: int) -> Run | None:
@@ -147,6 +333,32 @@ def start_fill(
         run = Run(id=uuid.uuid4().hex[:10], job_id=job_id)
         _RUNS[run.id] = run
 
+    # Classify before anything expensive happens. An aggregator listing is not a
+    # form, and a closed advert is not a form: saying so immediately is the
+    # difference between a named outcome and "no filler for this site".
+    from . import resolve
+
+    with db.connect(store) as connection:
+        row = connection.execute("SELECT * FROM jobs WHERE id = ?", (job_id,)).fetchone()
+    if row is not None and not ats:
+        url = db.effective_url(row)
+        closed = bool(row["closed"]) if "closed" in row.keys() else False
+        classified = resolve.classify(url, closed=closed)
+        if classified.category in ("closed", "aggregator", "account_board"):
+            outcomes = {
+                "closed": "closed",
+                "aggregator": "aggregator hand-off required",
+                "account_board": f"needs account on {classified.board or classified.host}",
+            }
+            run.status = "failed"
+            run.outcome = outcomes[classified.category]
+            run.error = f"{classified.reason} {classified.next_action}".strip()
+            run.message = run.error
+            run.finished = time.time()
+            save_run(store, run)
+            return run
+
+    save_run(store, run)
     thread = threading.Thread(
         target=_fill_worker,
         args=(run, store, config, root),
@@ -182,6 +394,7 @@ def start_discovery(
         run = Run(id=uuid.uuid4().hex[:10], job_id=0, kind="discovery")
         _RUNS[run.id] = run
 
+    save_run(store, run)
     thread = threading.Thread(
         target=_discovery_worker,
         args=(run, store, config, Path(firms_path)),
@@ -191,6 +404,111 @@ def start_discovery(
     )
     thread.start()
     return run
+
+
+def active_session_login(site: str) -> Run | None:
+    with _LOCK:
+        return next(
+            (
+                run
+                for run in _RUNS.values()
+                if run.kind == "session" and run.title == site and run.active
+            ),
+            None,
+        )
+
+
+def start_session_login(site: str, home: Path, *, store: Path | None = None) -> Run:
+    """Open a headed browser so the human can sign in to a board and save cookies."""
+    with _LOCK:
+        running = next(
+            (
+                run
+                for run in _RUNS.values()
+                if run.kind == "session" and run.title == site and run.active
+            ),
+            None,
+        )
+        if running is not None:
+            return running
+        run = Run(id=uuid.uuid4().hex[:10], job_id=0, kind="session", title=site)
+        _RUNS[run.id] = run
+
+    save_run(store, run)
+    thread = threading.Thread(
+        target=_session_worker,
+        args=(run, site, home, store),
+        name=f"session-{site}",
+        daemon=True,
+    )
+    thread.start()
+    return run
+
+
+def _session_worker(run: Run, site: str, home: Path, store: Path | None) -> None:
+    import os
+
+    from . import sessions
+
+    try:
+        if site not in sessions.SITES:
+            raise ValueError(f"unknown board {site!r}")
+        from playwright.sync_api import sync_playwright
+
+        target = sessions.path_for(site, home)
+        target.parent.mkdir(parents=True, exist_ok=True)
+
+        run.status = "running"
+        run.message = f"opening {sessions.SITES[site]}"
+        save_run(store, run)
+
+        with sync_playwright() as pw:
+            browser = pw.chromium.launch(headless=False)
+            context = browser.new_context(
+                locale="en-GB",
+                user_agent=(
+                    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+                    "(KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+                ),
+            )
+            page = context.new_page()
+            page.goto(sessions.SITES[site], wait_until="domcontentloaded", timeout=60_000)
+
+            run.status = "waiting"
+            run.message = f"sign in to {site} in the open browser window, then press Save session here"
+            save_run(store, run)
+
+            run.release.wait(HOLD_SECONDS)
+            run.status = "running"
+            run.message = f"saving {site} session cookies"
+            save_run(store, run)
+
+            context.storage_state(path=str(target))
+            context.close()
+            browser.close()
+
+        try:
+            os.chmod(target, 0o600)
+        except OSError:
+            pass
+
+        cookies = 0
+        try:
+            cookies = len(json.loads(target.read_text(encoding="utf-8")).get("cookies", []))
+        except (OSError, ValueError):
+            pass
+
+        run.status = "done"
+        run.outcome = "session saved"
+        run.message = f"saved {cookies} cookies for {site}"
+    except Exception as error:  # noqa: BLE001
+        run.status = "failed"
+        run.outcome = "failed"
+        run.error = f"{type(error).__name__}: {error}"
+        run.message = run.error
+    finally:
+        run.finished = time.time()
+        save_run(store, run)
 
 
 def _discovery_worker(
@@ -219,6 +537,7 @@ def _discovery_worker(
         run.status = "running"
         run.message = f"reading {len(registry)} employer boards"
         run.log(run.message)
+        save_run(store, run)
 
         cv_path = config.get("profile", {}).get("cv", "")
         cv_text = ""
@@ -248,13 +567,34 @@ def _discovery_worker(
         if failed:
             run.message += f"; {len(failed)} board{'s' if len(failed) != 1 else ''} failed"
         run.status = "done"
+        run.outcome = "done"
     except Exception as error:  # noqa: BLE001 - a crawl may not take the server down
         run.status = "failed"
+        run.outcome = "failed"
         run.error = f"{type(error).__name__}: {error}"
         run.message = run.error
         run.log(run.error)
     finally:
         run.finished = time.time()
+        save_run(store, run)
+
+
+def _named_outcome(report) -> str:
+    """Every fill run ends in a named outcome, never a vague 'failed'."""
+    err = (report.error or "").lower()
+    if report.submitted:
+        return "submitted"
+    if err:
+        if "closed" in err or "no longer available" in err or "no form fields found" in err:
+            return "closed"
+        if "account" in err or "sign in" in err or "locked" in err:
+            return "needs account"
+        if "captcha" in err or "datadome" in err or "403" in err or "blocked" in err:
+            return "blocked"
+        return "blocked"
+    if report.required_left or report.questions_review or report.empty_answers:
+        return "filled (tasks left)"
+    return "filled (ready to submit)"
 
 
 def _fill_worker(run: Run, store: Path, config: dict, root: Path, **options) -> None:
@@ -262,11 +602,12 @@ def _fill_worker(run: Run, store: Path, config: dict, root: Path, **options) -> 
     from . import apply as apply_pack
     from . import cv
     from . import fill as form_fill
-    from . import mailbox
+    from . import mailbox, resolve
 
     try:
         run.status = "running"
         run.message = "preparing the pack"
+        save_run(store, run)
 
         cv_path = config.get("profile", {}).get("cv", "")
         cv_text = ""
@@ -284,12 +625,29 @@ def _fill_worker(run: Run, store: Path, config: dict, root: Path, **options) -> 
         run.variant = pack.variant
         run.market = pack.market
 
+        url = db.effective_url(pack.job)
+        ats_override = options.get("ats", "")
+        closed_flag = bool(pack.job["closed"]) if "closed" in pack.job.keys() else False
+        classified = resolve.classify(url, closed=closed_flag, ats_override=ats_override)
+
+        if not ats_override and classified.category in ("closed", "aggregator", "account_board"):
+            outcome_map = {
+                "closed": "closed",
+                "aggregator": "aggregator hand-off required",
+                "account_board": f"needs account on {classified.board or classified.host}",
+            }
+            run.status = "failed"
+            run.outcome = outcome_map[classified.category]
+            run.error = f"{classified.reason} {classified.next_action}".strip()
+            run.message = run.error
+            return
+
         cv_file = root / "output" / pack.cv_path
         values = form_fill.values_from(
             config, cv_path=str(cv_file), org=pack.job["company"], market=pack.market
         )
-        url = pack.job["url"]
         run.message = f"opening {url}"
+        save_run(store, run)
 
         home = store.parent
         account = accounts_module.for_url(home, url)
@@ -307,12 +665,12 @@ def _fill_worker(run: Run, store: Path, config: dict, root: Path, **options) -> 
 
         waiter = None
         if options.get("hold"):
-            waiter = lambda: _hold(run)  # noqa: E731 - a thunk, nothing more
+            waiter = lambda: _hold(run, store)  # noqa: E731 - a thunk, nothing more
 
         report = form_fill.run(
             url,
             values,
-            ats=options.get("ats", ""),
+            ats=ats_override,
             ctx=form_fill.context_for(config, pack),
             submit=bool(options.get("submit")),
             advance=bool(options.get("advance")),
@@ -339,7 +697,12 @@ def _fill_worker(run: Run, store: Path, config: dict, root: Path, **options) -> 
         run.trace = report.trace_path
         run.submitted = report.submitted
         run.error = report.error
+        run.outcome = _named_outcome(report)
         record_attempt(store, run.job_id, report, variant=pack.variant, market=pack.market)
+
+        if run.outcome == "closed" and "listing has closed" in (report.error or "").lower():
+            with db.connect(store) as connection:
+                db.mark_closed(connection, run.job_id, True)
 
         if report.error:
             run.status = "failed"
@@ -349,21 +712,25 @@ def _fill_worker(run: Run, store: Path, config: dict, root: Path, **options) -> 
             run.message = "submitted" if report.submitted else "filled; nothing sent"
     except Exception as error:  # noqa: BLE001 - a run may not take the server down
         run.status = "failed"
+        run.outcome = "blocked"
         run.error = f"{type(error).__name__}: {error}"
         run.message = run.error
     finally:
         run.finished = time.time()
+        save_run(store, run)
 
 
-def _hold(run: Run) -> None:
+def _hold(run: Run, store: Path | None = None) -> None:
     """Keep the browser open until the dashboard says the human is finished."""
     run.status = "waiting"
     run.message = (
         "browser open: finish and submit the application there, then press Done here"
     )
+    save_run(store, run)
     run.release.wait(HOLD_SECONDS)
     run.status = "running"
     run.message = "closing the browser"
+    save_run(store, run)
 
 
 def record_attempt(store: Path, job_id: int, report, *, variant: str = "", market: str = "") -> None:

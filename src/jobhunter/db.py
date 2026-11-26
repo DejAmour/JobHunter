@@ -100,6 +100,27 @@ CREATE TABLE IF NOT EXISTS cv_versions (
     is_default  INTEGER NOT NULL DEFAULT 0,
     UNIQUE(label, market)
 );
+
+CREATE TABLE IF NOT EXISTS runs (
+    id          TEXT PRIMARY KEY,
+    job_id      INTEGER NOT NULL DEFAULT 0,
+    kind        TEXT NOT NULL DEFAULT 'fill',
+    status      TEXT NOT NULL DEFAULT 'queued',
+    outcome     TEXT NOT NULL DEFAULT '',
+    message     TEXT NOT NULL DEFAULT '',
+    title       TEXT NOT NULL DEFAULT '',
+    company     TEXT NOT NULL DEFAULT '',
+    variant     TEXT NOT NULL DEFAULT '',
+    market      TEXT NOT NULL DEFAULT '',
+    payload     TEXT NOT NULL DEFAULT '{}',
+    screenshot  TEXT NOT NULL DEFAULT '',
+    trace       TEXT NOT NULL DEFAULT '',
+    submitted   INTEGER NOT NULL DEFAULT 0,
+    error       TEXT NOT NULL DEFAULT '',
+    started_at  REAL NOT NULL,
+    finished_at REAL
+);
+CREATE INDEX IF NOT EXISTS runs_job_started ON runs(job_id, started_at DESC);
 """
 
 # Columns added after the first release. ``ALTER TABLE`` is a no-op if the column
@@ -111,6 +132,8 @@ LATER_COLUMNS = {
         "department": "TEXT NOT NULL DEFAULT ''",
         "seniority": "TEXT NOT NULL DEFAULT ''",
         "notes": "TEXT NOT NULL DEFAULT ''",
+        "resolved_url": "TEXT NOT NULL DEFAULT ''",
+        "closed": "INTEGER NOT NULL DEFAULT 0",
     },
     "applications": {
         "stage": "TEXT NOT NULL DEFAULT 'draft'",
@@ -387,3 +410,27 @@ def set_answer(connection: sqlite3.Connection, key: str, value: str) -> None:
 def get_answer(connection: sqlite3.Connection, key: str) -> str | None:
     row = connection.execute("SELECT value FROM answers WHERE key = ?", (key,)).fetchone()
     return str(row["value"]) if row else None
+
+
+def effective_url(job) -> str:
+    """The employer URL to open/fill: pasted destination if present, else the original."""
+    try:
+        resolved = job["resolved_url"] or ""
+    except (KeyError, IndexError, TypeError):
+        resolved = ""
+    return str(resolved).strip() or str(job["url"] or "").strip()
+
+
+def set_resolved_url(connection: sqlite3.Connection, job_id: int, url: str) -> None:
+    """Store a human-resolved employer URL without mutating the dedupe key ``jobs.url``."""
+    connection.execute(
+        "UPDATE jobs SET resolved_url = ? WHERE id = ?",
+        ((url or "").strip(), job_id),
+    )
+
+
+def mark_closed(connection: sqlite3.Connection, job_id: int, closed: bool = True) -> None:
+    connection.execute(
+        "UPDATE jobs SET closed = ? WHERE id = ?",
+        (1 if closed else 0, job_id),
+    )

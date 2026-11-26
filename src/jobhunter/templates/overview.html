@@ -36,6 +36,19 @@
   </div>
 </div>
 
+<h2>Coverage — last 14 days</h2>
+<p class="small muted" style="margin:-4px 0 10px">
+  {{ coverage_total }} apply jobs listed or first found in the window.
+  <a href="{{ url_for('coverage') }}">Open the coverage report</a>.
+</p>
+<div class="cards">
+  <div class="card"><div class="k">Can fill now</div><div class="v">{{ coverage_counts['can-fill-now'] }}</div></div>
+  <div class="card"><div class="k">Needs an account</div><div class="v">{{ coverage_counts['needs-account'] }}</div></div>
+  <div class="card"><div class="k">Aggregator only</div><div class="v">{{ coverage_counts['aggregator-only'] }}</div></div>
+  <div class="card"><div class="k">Closed</div><div class="v">{{ coverage_counts['closed'] }}</div></div>
+  <div class="card"><div class="k">Unknown</div><div class="v">{{ coverage_counts['unknown'] }}</div></div>
+</div>
+
 <div class="grid2">
   <div>
     <h2>{% if best and best[0]['coverage'] is not none %}Strongest matches{% else %}Latest to apply to{% endif %}</h2>

@@ -51,7 +51,7 @@ def test_newest_means_the_posting_date_not_the_discovery_date(store, config_path
     add(store, "Undated Role", None)
 
     client = web.create_app(store, config_path).test_client()
-    body = client.get("/jobs?sort=newest").get_data(as_text=True)
+    body = client.get("/jobs?days=all&sort=newest").get_data(as_text=True)
 
     titles = ["Oldest Role", "Middle Role", "Newest Role", "Undated Role"]
     assert order_of(body, titles) == ["Newest Role", "Middle Role", "Oldest Role", "Undated Role"]
@@ -63,7 +63,7 @@ def test_oldest_puts_the_undated_row_last(store, config_path):
     add(store, "No Date Role", None)
 
     client = web.create_app(store, config_path).test_client()
-    body = client.get("/jobs?sort=oldest").get_data(as_text=True)
+    body = client.get("/jobs?days=all&sort=oldest").get_data(as_text=True)
 
     titles = ["Older Role", "Newer Role", "No Date Role"]
     assert order_of(body, titles) == ["Older Role", "Newer Role", "No Date Role"]
@@ -74,7 +74,7 @@ def test_an_unknown_sort_falls_back_to_best_match(store, config_path):
     add(store, "B Role", "2026-11-02")
 
     client = web.create_app(store, config_path).test_client()
-    response = client.get("/jobs?sort=; DROP TABLE jobs")
+    response = client.get("/jobs?days=all&sort=; DROP TABLE jobs")
     assert response.status_code == 200
     assert "A Role" in response.get_data(as_text=True)
 
@@ -84,7 +84,7 @@ def test_the_list_shows_the_listed_date_and_keeps_the_sort_when_paging(store, co
         add(store, f"Role {index:02d}", f"2026-11-{(index % 28) + 1:02d}")
 
     client = web.create_app(store, config_path).test_client()
-    body = client.get("/jobs?sort=newest").get_data(as_text=True)
+    body = client.get("/jobs?days=all&sort=newest").get_data(as_text=True)
 
     assert "Listed" in body
     assert "2026-11-" in body
@@ -117,7 +117,7 @@ def test_workday_relative_dates_sort_with_iso_dates(store, config_path):
             )
 
     client = web.create_app(store, config_path).test_client()
-    body = client.get("/jobs?sort=newest").get_data(as_text=True)
+    body = client.get("/jobs?days=all&sort=newest").get_data(as_text=True)
 
     titles = ["Recent ISO", "Old Relative", "New Relative"]
     assert order_of(body, titles) == ["Recent ISO", "New Relative", "Old Relative"]

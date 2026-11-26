@@ -1,0 +1,140 @@
+{% extends "base.html" %}
+{% block title %}Coverage | Jobhunter{% endblock %}
+{% block body %}
+
+<h1>{{ total }} apply jobs, and what each one needs</h1>
+<p class="sub">
+  Every posting marked <span class="pill apply">apply</span> is classified before a run starts,
+  so a click never ends in “no filler”. The freshness window follows the posting’s own date;
+  an undated posting is kept when discovery first saw it inside the window.
+</p>
+
+<form method="get" class="row" style="margin-bottom:18px">
+  <label class="small muted" for="days">Posted within</label>
+  <select name="days" id="days">
+    <option value="7" {{ 'selected' if days == '7' }}>7 days</option>
+    <option value="14" {{ 'selected' if days == '14' }}>14 days</option>
+    <option value="30" {{ 'selected' if days == '30' }}>30 days</option>
+    <option value="all" {{ 'selected' if days == 'all' }}>all time</option>
+  </select>
+  <button type="submit">Apply</button>
+</form>
+
+<div class="cards">
+  <div class="card">
+    <div class="k">Can fill now</div>
+    <div class="v">{{ groups['can-fill-now'] | length }}</div>
+    <div class="n">a supported filler and no wall</div>
+  </div>
+  <div class="card">
+    <div class="k">Needs an account</div>
+    <div class="v">{{ groups['needs-account'] | length }}</div>
+    <div class="n">sign in once, then record it</div>
+  </div>
+  <div class="card">
+    <div class="k">Aggregator only</div>
+    <div class="v">{{ groups['aggregator-only'] | length }}</div>
+    <div class="n">open in your browser, paste the destination</div>
+  </div>
+  <div class="card">
+    <div class="k">Closed</div>
+    <div class="v">{{ groups['closed'] | length }}</div>
+    <div class="n">the advert is gone</div>
+  </div>
+  <div class="card">
+    <div class="k">Unknown</div>
+    <div class="v">{{ groups['unknown'] | length }}</div>
+    <div class="n">manual or best-effort generic</div>
+  </div>
+</div>
+
+{% set sections = [
+  ('can-fill-now', 'Can fill now', 'Click the role, fill the form, review in the held browser.'),
+  ('needs-account', 'Needs an account', 'Sign in once from the job page; the session is saved without storing a password.'),
+  ('aggregator-only', 'Aggregator only', 'Open the listing in your browser, click Apply, then paste the employer URL on the job page.'),
+  ('unknown', 'Unknown / manual', 'No adapter. Apply manually from the pack, or try the generic filler.'),
+  ('closed', 'Closed', 'Marked closed by you or by the listing itself.')
+] %}
+
+{% for key, heading, hint in sections %}
+  <h2>{{ heading }} <span class="small muted num">{{ groups[key] | length }}</span> <span class="small faint">{{ key }}</span></h2>
+  <p class="small muted" style="margin:-4px 0 8px">{{ hint }}</p>
+  {% if groups[key] %}
+  <table>
+    <thead>
+      <tr><th>Role</th><th>Company</th><th>Where</th><th>Listed</th><th>Match</th><th>Last attempt</th><th>Next</th></tr>
+    </thead>
+    <tbody>
+      {% for item in groups[key] %}
+      {% set row = item.job %}
+      <tr>
+        <td>
+          <a href="{{ url_for('job', job_id=row['id']) }}">{{ row['title'] | truncate(56, true) }}</a>
+          {% if item.applied %}<span class="pill stage">applied</span>{% endif %}
+        </td>
+        <td class="small">{{ row['company'] | truncate(24, true) }}</td>
+        <td class="small muted">{{ row['location'] | truncate(20, true) }}</td>
+        <td class="small muted">{{ row['posted_at'] or '—' }}</td>
+        <td class="num small">
+          {% if row['coverage'] is not none %}{{ (row['coverage'] * 100) | round | int }}%{% else %}<span class="faint">—</span>{% endif %}
+        </td>
+        <td class="small">
+          {% if item.run %}
+            <span class="pill stage">{{ item.run.outcome or item.run.status }}</span>
+            <div class="faint" style="margin-top:2px">{{ item.run.message | truncate(70, true) }}</div>
+          {% else %}
+            <span class="faint">never attempted</span>
+          {% endif %}
+        </td>
+        <td class="small">{{ item.classification.next_action | truncate(80, true) }}</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  {% else %}
+    <div class="panel empty">Nothing in this group.</div>
+  {% endif %}
+{% endfor %}
+
+<h2>Board sessions</h2>
+<p class="small muted" style="margin:-4px 0 8px">
+  A saved session is cookies only. The password is never stored here; sign in in the browser window.
+</p>
+<table>
+  <thead><tr><th>Board</th><th>Session</th><th>Captured</th><th></th></tr></thead>
+  <tbody>
+    {% for item in sessions_status %}
+    <tr>
+      <td>{{ item.site | title }}</td>
+      <td class="small">
+        {% if item.saved %}<span style="color:var(--apply)">saved</span>{% else %}<span class="faint">none</span>{% endif %}
+      </td>
+      <td class="small muted">{{ item.updated or '—' }}</td>
+      <td>
+        <form class="inline" method="post" action="{{ url_for('start_session_login', site=item.site) }}">
+          <input type="hidden" name="next" value="{{ url_for('coverage', days=days) }}">
+          <button type="submit" class="ghost small">{{ 'Refresh' if item.saved else 'Sign in' }}</button>
+        </form>
+      </td>
+    </tr>
+    {% endfor %}
+  </tbody>
+</table>
+
+{% if active_sessions %}
+<h2>Session runs</h2>
+<table>
+  <thead><tr><th>Board</th><th>Status</th><th>Message</th></tr></thead>
+  <tbody>
+    {% for item in active_sessions %}
+    <tr>
+      <td>{{ item.title | title }}</td>
+      <td class="small">{{ item.status }}</td>
+      <td class="small muted">{{ item.message }}</td>
+    </tr>
+    {% endfor %}
+  </tbody>
+</table>
+{% endif %}
+
+{% endblock %}

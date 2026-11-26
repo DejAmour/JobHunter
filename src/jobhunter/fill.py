@@ -663,6 +663,95 @@ class GenericQuestions(Ats):
             )
 
 
+class Generic(Ats):
+    """Best-effort filler for a direct portal with no dedicated adapter.
+
+    Explicitly opt-in, and deliberately narrow: it fills the identity fields a
+    human would type first, by matching the label the page actually shows, and
+    then hands control back. It never fills "current employer" from the posting
+    (that would be a lie), never guesses a dropdown, and says in the report that
+    every field must be checked before submitting.
+    """
+
+    name = "generic"
+
+    LABELS = {
+        "first_name": ("first name", "given name", "forename"),
+        "last_name": ("last name", "surname", "family name"),
+        "full_name": ("full name", "your name"),
+        "email": ("email", "e-mail", "email address"),
+        "phone": ("phone", "mobile", "telephone", "contact number"),
+        "linkedin": ("linkedin",),
+        "location": ("location", "city", "where are you based"),
+        "address": ("address", "street"),
+        "postcode": ("postcode", "postal code", "zip"),
+        "country": ("country",),
+    }
+
+    SKIP = ("password", "search", "hidden", "submit", "button", "checkbox", "radio", "file")
+
+    def fill_form(self, page, values: Values, ctx, report: FillReport) -> None:
+        data = values.as_dict()
+        report.notes.append(
+            "generic filler: best effort only — check every field before submitting"
+        )
+        used: set[str] = set()
+        for element in page.query_selector_all("input, textarea"):
+            try:
+                kind = (element.get_attribute("type") or "text").lower()
+                if kind in self.SKIP:
+                    continue
+                label = self._label_of(element)
+                if not label:
+                    continue
+                for key, words in self.LABELS.items():
+                    if key in used or key == "full_name":
+                        continue
+                    if not any(word in label for word in words):
+                        continue
+                    value = data.get(key, "")
+                    if not value:
+                        break
+                    element.fill(value)
+                    report.filled.append(key)
+                    used.add(key)
+                    break
+            except Exception:  # noqa: BLE001 - one odd field is not fatal
+                continue
+
+        # The full name only goes into a field that is not first/last name.
+        if "full_name" not in used and data.get("name"):
+            for element in page.query_selector_all("input[type='text']"):
+                label = self._label_of(element)
+                if label and any(word in label for word in self.LABELS["full_name"]):
+                    try:
+                        element.fill(data["name"])
+                        report.filled.append("name")
+                        break
+                    except Exception:  # noqa: BLE001
+                        break
+
+        file_input = page.query_selector("input[type='file']")
+        if file_input is not None and data.get("resume"):
+            try:
+                file_input.set_input_files(data["resume"])
+                report.filled.append("resume")
+            except Exception:  # noqa: BLE001
+                report.notes.append("could not attach the CV; attach it yourself")
+
+    @staticmethod
+    def _label_of(element) -> str:
+        parts = [
+            element.get_attribute("aria-label") or "",
+            element.get_attribute("placeholder") or "",
+        ]
+        try:
+            parts.append(element.evaluate("(el) => el.labels && el.labels.length ? el.labels[0].innerText : ''") or "")
+        except Exception:  # noqa: BLE001
+            pass
+        return " ".join(part for part in parts if part).strip().lower()
+
+
 class Workday(Ats):
     """Workday's wizard, one step at a time.
 
@@ -2015,6 +2104,7 @@ FILLERS = {
     "workable": Workable,
     "ashby": Ashby,
     "workday": Workday,
+    "generic": Generic,
     "questions": GenericQuestions,
 }
 
@@ -2603,6 +2693,15 @@ def run(
                     pass
                 report.url = page.url
                 report.required_left = required_still_empty(page)
+                # A human may have pressed the employer's Submit while the window
+                # was held. "Submitted" means the page moved to a receipt, not
+                # that a button was clicked, so the confirmation text is required.
+                if not submit and _confirmation(page):
+                    report.submitted = True
+                    report.notes.insert(
+                        0,
+                        "the page reached a confirmation after review; recorded as submitted",
+                    )
         except Exception as error:  # noqa: BLE001
             report = FillReport(
                 url=url, ats=kind, error=f"{type(error).__name__}: {error}"
@@ -2622,6 +2721,23 @@ def run(
             browser.close()
 
     return report
+
+
+#: What a page says after the employer has actually accepted an application.
+CONFIRMATION = re.compile(
+    r"thank you for (?:your|applying|applying to)|application (?:has been|was )?(?:submitted|received)|"
+    r"we(?:'ve| have) received your application|your application (?:is|has been) (?:submitted|received)|"
+    r"successfully (?:submitted|applied)",
+    re.I,
+)
+
+
+def _confirmation(page) -> bool:
+    """Does the page now say the application was received?"""
+    try:
+        return bool(CONFIRMATION.search(page.inner_text("body") or ""))
+    except Exception:  # noqa: BLE001
+        return False
 
 
 def _page_signature(page) -> str:

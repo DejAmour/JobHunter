@@ -71,7 +71,65 @@ ACCOUNT_BOARDS = {
     "indeed.": "Indeed applies through an Indeed account",
     "linkedin.com": "LinkedIn applies through your LinkedIn profile",
     "totaljobs.com": "Totaljobs runs applications behind its own account",
+    "seek.com.au": "SEEK applies through a SEEK account",
+    "efinancialcareers.": "eFinancialCareers applies through an eFinancialCareers account",
 }
+
+#: Map host markers to short board slugs matching ``sessions.SITES``.
+BOARD_HOSTS: tuple[tuple[str, str], ...] = (
+    ("reed", "reed.co.uk"),
+    ("indeed", "indeed."),
+    ("linkedin", "linkedin.com"),
+    ("totaljobs", "totaljobs.com"),
+    ("seek", "seek.com.au"),
+    ("efinancialcareers", "efinancialcareers."),
+)
+
+#: Known ATS hosts that are detected even when no automated filler exists yet.
+EXTRA_ATS_HOSTS: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ("oracle", ("oraclecloud.com",)),
+)
+
+#: Automated fillers that are actually implemented and ready to run.
+SUPPORTED_FILLERS = frozenset({"greenhouse", "lever", "workable", "ashby", "workday"})
+
+#: Known ATSs that require an account per employer tenant.
+ACCOUNT_ATS = frozenset({"workday"})
+
+#: Honest one-sentence notes for known ATSs that do not have a filler yet.
+UNSUPPORTED_ATS_NOTES = {
+    "oracle": (
+        "Oracle HCM has no automated filler yet.",
+        "Open the posting and apply manually using the prepared pack.",
+    ),
+    "smartrecruiters": (
+        "SmartRecruiters sits behind a DataDome challenge and has no automated filler yet.",
+        "Open the posting in your browser and apply manually using the prepared pack.",
+    ),
+}
+
+
+@dataclass(frozen=True)
+class Classification:
+    """Pre-run verdict for a job URL so Fill never yields an unclassified error."""
+
+    category: str  # known_ats | account_board | aggregator | closed | unknown
+    url: str
+    host: str = ""
+    ats: str = ""
+    board: str = ""
+    can_fill: bool = False
+    needs_account: bool = False
+    reason: str = ""
+    next_action: str = ""
+
+
+def board_for_host(host: str) -> str:
+    lowered = (host or "").lower()
+    for board, marker in BOARD_HOSTS:
+        if marker in lowered:
+            return board
+    return ""
 
 
 def account_board_note(host: str) -> str:
@@ -84,6 +142,148 @@ def account_board_note(host: str) -> str:
 def looks_like_aggregator(url: str) -> bool:
     lowered = (url or "").lower()
     return any(marker in lowered for marker in AGGREGATORS)
+
+
+def _detect_any_ats(url: str) -> str:
+    from . import fill as form_fill
+
+    detected = form_fill.detect_ats(url)
+    if detected:
+        return detected
+    lowered = (url or "").lower()
+    for name, hosts in EXTRA_ATS_HOSTS:
+        if any(host in lowered for host in hosts):
+            return name
+    return ""
+
+
+def classify(
+    url: str,
+    *,
+    resolved_url: str = "",
+    closed: bool = False,
+    ats_override: str = "",
+) -> Classification:
+    """Classify a job URL before any browser run starts.
+
+    Uses ``resolved_url`` when the human has already pasted the real employer
+    destination for an aggregator listing, while leaving the original ``url``
+    untouched for deduplication.
+    """
+    target = (resolved_url or "").strip() or (url or "").strip()
+    host = urlsplit(target).netloc.lower()
+
+    if closed:
+        return Classification(
+            category="closed",
+            url=target,
+            host=host,
+            reason="This posting is marked closed.",
+            next_action="Exclude it or look for a newer listing on the employer's board.",
+        )
+
+    if not target.startswith("http"):
+        return Classification(
+            category="unknown",
+            url=target,
+            host=host,
+            reason="This posting has no web address to open.",
+            next_action="Find the role on the employer's site and paste its URL below.",
+        )
+
+    ats = (ats_override or "").strip().lower() or _detect_any_ats(target)
+    if ats:
+        if ats in SUPPORTED_FILLERS:
+            needs_account = ats in ACCOUNT_ATS
+            reason = (
+                f"{ats.title()} form — requires a per-employer account."
+                if needs_account
+                else f"Supported {ats.title()} form."
+            )
+            return Classification(
+                category="known_ats",
+                url=target,
+                host=host,
+                ats=ats,
+                can_fill=True,
+                needs_account=needs_account,
+                reason=reason,
+                next_action="Fill the form and review in the held browser.",
+            )
+        reason, next_action = UNSUPPORTED_ATS_NOTES.get(
+            ats,
+            (
+                f"{ats.title()} has no automated filler yet.",
+                "Apply manually with the prepared pack, or try the generic filler.",
+            ),
+        )
+        return Classification(
+            category="known_ats",
+            url=target,
+            host=host,
+            ats=ats,
+            can_fill=False,
+            needs_account=False,
+            reason=reason,
+            next_action=next_action,
+        )
+
+    board = board_for_host(host)
+    if board:
+        note = account_board_note(host) or f"{board.title()} requires signing in."
+        return Classification(
+            category="account_board",
+            url=target,
+            host=host,
+            board=board,
+            can_fill=False,
+            needs_account=True,
+            reason=f"{note}.",
+            next_action=f"Sign in to {board.title()} or open the listing in your browser; paste the employer URL if it redirects out.",
+        )
+
+    if looks_like_aggregator(target):
+        return Classification(
+            category="aggregator",
+            url=target,
+            host=host,
+            can_fill=False,
+            needs_account=False,
+            reason=f"{host or 'This site'} is an aggregator listing, not the employer's application form (and often blocks automated browsers).",
+            next_action="Open the listing in your browser, click Apply, and paste the employer URL below.",
+        )
+
+    return Classification(
+        category="unknown",
+        url=target,
+        host=host,
+        can_fill=False,
+        needs_account=False,
+        reason=f"Direct portal at {host or 'an unknown host'} with no dedicated filler.",
+        next_action="Apply manually using the prepared pack, or try the generic filler in a held browser.",
+    )
+
+
+def coverage_bucket(
+    classification: Classification,
+    *,
+    has_account: bool = False,
+    has_session: bool = False,
+) -> str:
+    """Map a URL classification to one of the five Coverage Report buckets."""
+    if classification.category == "closed":
+        return "closed"
+    if classification.category == "aggregator":
+        return "aggregator-only"
+    if classification.category == "account_board":
+        return "needs-account"
+    if classification.category == "known_ats":
+        if not classification.can_fill:
+            return "unknown"
+        if classification.needs_account and not (has_account or has_session):
+            return "needs-account"
+        return "can-fill-now"
+    return "unknown"
 
 
 def resolve(url: str, *, headless: bool = True, timeout_ms: int = 45_000, wait_ms: int = 2_000) -> Resolution:

@@ -19,7 +19,26 @@ from pathlib import Path
 SITES = {
     "indeed": "https://uk.indeed.com",
     "linkedin": "https://www.linkedin.com/login",
+    "reed": "https://www.reed.co.uk/account/signin",
+    "totaljobs": "https://www.totaljobs.com/account/signin",
+    "seek": "https://www.seek.com.au/oauth/login",
+    "efinancialcareers": "https://www.efinancialcareers.co.uk/login",
 }
+
+
+def status_all(home: Path) -> list[dict]:
+    """Whether each known board has a saved browser session and when it was captured."""
+    rows = []
+    for site, url in SITES.items():
+        path = path_for(site, home)
+        exists = path.is_file()
+        updated = ""
+        if exists:
+            from datetime import UTC, datetime
+
+            updated = datetime.fromtimestamp(path.stat().st_mtime, UTC).strftime("%Y-%m-%d %H:%M UTC")
+        rows.append({"site": site, "url": url, "saved": exists, "updated": updated})
+    return rows
 
 # A locked account is not a wrong password. Retrying turns a five-minute reset
 # into a support ticket, so the first time the page says one of these, stop.

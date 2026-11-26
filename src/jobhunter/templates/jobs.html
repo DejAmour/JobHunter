@@ -6,6 +6,7 @@
 <p class="sub">
   Reading {{ first }}–{{ last }}. “Apply” means the knockouts passed and the CV says
   something relevant; “ask” means a human should look before spending effort.
+  {% if days != 'all' %}Showing postings listed (or first found) in the last {{ days }} days.{% endif %}
 </p>
 
 <div class="panel" style="margin-bottom:18px">
@@ -23,6 +24,12 @@
 </div>
 
 <form method="get" class="row" style="margin-bottom:18px">  <input type="search" name="q" value="{{ query }}" placeholder="title or company" style="min-width:230px">
+  <select name="days">
+    <option value="7" {{ 'selected' if days == '7' }}>posted ≤ 7 days</option>
+    <option value="14" {{ 'selected' if days == '14' }}>posted ≤ 14 days</option>
+    <option value="30" {{ 'selected' if days == '30' }}>posted ≤ 30 days</option>
+    <option value="all" {{ 'selected' if days == 'all' }}>any age</option>
+  </select>
   <select name="decision">
     <option value="">any decision</option>
     {% for d in decisions %}<option value="{{ d }}" {{ 'selected' if decision == d }}>{{ d }}</option>{% endfor %}
@@ -41,14 +48,14 @@
     <option value="hide" {{ 'selected' if agency == 'hide' }}>direct employers only</option>
   </select>
   <select name="sort">
-    <option value="" {{ 'selected' if not sort }}>best match</option>
+    <option value="" {{ 'selected' if not sort }}>best match (apply, coverage, newest)</option>
     <option value="newest" {{ 'selected' if sort == 'newest' }}>newest listed</option>
     <option value="oldest" {{ 'selected' if sort == 'oldest' }}>oldest listed</option>
     <option value="found" {{ 'selected' if sort == 'found' }}>recently found</option>
     <option value="company" {{ 'selected' if sort == 'company' }}>company</option>
   </select>
   <button type="submit">Filter</button>
-  {% if query or decision or country or senior or agency or sort %}<a class="small" href="{{ url_for('jobs') }}">clear</a>{% endif %}
+  {% if query or decision or country or senior or agency or sort or days != '14' %}<a class="small" href="{{ url_for('jobs') }}">clear</a>{% endif %}
 </form>
 
 {% if jobs %}
@@ -83,11 +90,11 @@
 {% if pages > 1 %}
 <div class="row" style="margin-top:16px">
   {% if page > 1 %}
-    <a class="small" href="{{ url_for('jobs', q=query, decision=decision, country=country, senior=senior, agency=agency, sort=sort, page=page-1) }}">Previous</a>
+    <a class="small" href="{{ url_for('jobs', q=query, decision=decision, country=country, senior=senior, agency=agency, sort=sort, days=days, page=page-1) }}">Previous</a>
   {% endif %}
   <span class="small faint">page {{ page }} of {{ pages }}</span>
   {% if page < pages %}
-    <a class="small" href="{{ url_for('jobs', q=query, decision=decision, country=country, senior=senior, agency=agency, sort=sort, page=page+1) }}">Next</a>
+    <a class="small" href="{{ url_for('jobs', q=query, decision=decision, country=country, senior=senior, agency=agency, sort=sort, days=days, page=page+1) }}">Next</a>
   {% endif %}
 </div>
 {% endif %}
