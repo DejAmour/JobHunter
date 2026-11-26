@@ -324,3 +324,19 @@ tried or considered and the reason it lost would otherwise be rediscovered.
   Coverage Report never shows a ghost. `GET /runs/<id>.json` reads memory first
   and SQLite second; the job page shows the last attempt even when the browser
   that produced it is long gone.
+
+- **ADR 13 - Some doors only open in the user's own browser.** Reed's sign-in
+  page answers the bundled Chromium with a Cloudflare 403, and Google's identity
+  check tells it "this browser or app may not be secure"; Adzuna's landing token
+  is bound to the browser session that produced it. Both are detecting an
+  automation profile, and both are right to. `browserbridge.py` therefore stops
+  pretending: it attaches to the real Chrome or Edge the account owner uses over
+  the DevTools Protocol, launching it on a dedicated profile and port
+  (`~/.jobhunter/browser-profile`, 9223) only when one is not already running;
+  the everyday browser is never attached to. It never types a password, never closes a browser it did not start,
+  and saves only the board's own cookies into `sessions/<board>.json`, never the
+  whole everyday cookie jar. The aggregator hand-off uses the same bridge: the
+  listing opens in a new tab, the human clicks Apply, and the resolve run keeps
+  only the tabs that were created or navigated during that run, so an unrelated
+  tab cannot become the destination. This is not a CAPTCHA workaround: the human
+  solves whatever the site asks, and the tool reads where the browser went.

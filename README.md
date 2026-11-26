@@ -51,6 +51,9 @@ Working today:
 - **Persistent runs** — run state lives in SQLite, so a page reload or a server
   restart never loses what was being filled; orphaned runs are marked
   `interrupted` and every run ends with a named outcome.
+- **Real-browser bridge** — sign-in and aggregator hand-off use your own
+  Chrome/Edge over the DevTools Protocol, because Reed's sign-in and Adzuna's
+  landing page refuse Playwright's Chromium. Only the board's cookies are saved.
 - CV parsing and audit, screening (knockout extraction), the SQLite store,
   CV generation from `cv/content.toml`, and outreach drafting with a dry-run
   sender.
