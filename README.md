@@ -42,6 +42,15 @@ Working today:
 - **Traces** — every browser run writes `~/.jobhunter/traces/<run>/`: network
   log with secrets masked, console, DOM, screenshot, and a `summary.txt` naming
   every submission and its response.
+- **Coverage and hand-off** — `/coverage` classifies every `apply` job before a
+  run as can-fill-now, needs-account, aggregator-only, closed or unknown, with
+  the last attempt and the next action. An aggregator listing is opened in your
+  own browser and its destination pasted back, stored separately from the dedupe
+  URL. Board sessions (Reed, Indeed, LinkedIn, Totaljobs, SEEK,
+  eFinancialCareers) are captured from the dashboard as cookies only.
+- **Persistent runs** — run state lives in SQLite, so a page reload or a server
+  restart never loses what was being filled; orphaned runs are marked
+  `interrupted` and every run ends with a named outcome.
 - CV parsing and audit, screening (knockout extraction), the SQLite store,
   CV generation from `cv/content.toml`, and outreach drafting with a dry-run
   sender.

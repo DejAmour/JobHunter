@@ -225,6 +225,14 @@ and scaffolding for take-home work that leaves the reasoning with the candidate.
 7. More sources: Oracle HCM (Schroders, AustralianSuper, JPMorgan, AMP) is
    detected but not implemented. SmartRecruiters, Adzuna and Reed are done;
    Indeed runs through a browser and JobSpy is the last resort.
+8. ~~P0 conversion~~ — done: every URL is classified before a run, an aggregator
+   listing hands off to the human's browser and a pasted destination
+   (`jobs.resolved_url`), the coverage report groups all apply jobs with their
+   last attempt, and runs persist in SQLite across reloads and restarts.
+9. Market coverage is the next gap: 34 firms in `firms.toml`, and only 5 of the
+   93 apply jobs inside the 14-day window land on a known ATS. Trackr, The
+   Intake, eFinancialCareers and Prosple/GradAustralia, a much larger direct
+   firm registry, and an account-safe LinkedIn import are P1.
 
 ## Decision records
 
@@ -294,3 +302,25 @@ tried or considered and the reason it lost would otherwise be rediscovered.
   terminal because they cannot be done safely from a web form: registering a
   Workday account (a password must be typed somewhere it is not logged) and
   anything that prints a stored secret.
+
+- **ADR 11 - Classify a URL before a run, and name the wall.** 144 of the first
+  185 apply rows were aggregator links, and clicking Fill on one produced "the
+  application happens on www.adzuna.co.uk, which has no filler yet" — true, and
+  useless. `resolve.classify` now returns one of `known_ats`, `aggregator`,
+  `account_board`, `unknown` or `closed` before a browser opens, with a reason
+  and a next action. An aggregator is not filled blind: the page offers "open the
+  listing" and a destination box, and the pasted employer URL is stored in
+  `jobs.resolved_url` while `jobs.url` stays the dedupe key. An unknown direct
+  portal gets manual apply as the primary route and the generic filler only as a
+  labelled, opt-in best effort. A run that cannot proceed ends with the
+  classification as its outcome, not with an exception.
+
+- **ADR 12 - A run is a row, not a thread.** The first run registry was an
+  in-memory dict. A page reload was fine; a server restart erased the only
+  evidence of what was being filled. Runs are now written to the `runs` table on
+  every status change and on completion, with the named outcome, the field lists,
+  the screenshot and the trace path. `create_app` marks any `queued`/`running`/
+  `waiting` row left by a previous process as `interrupted` at startup, so the
+  Coverage Report never shows a ghost. `GET /runs/<id>.json` reads memory first
+  and SQLite second; the job page shows the last attempt even when the browser
+  that produced it is long gone.
