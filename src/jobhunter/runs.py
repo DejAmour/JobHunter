@@ -100,6 +100,25 @@ class Run:
 _RUNS: dict[str, Run] = {}
 _LOCK = threading.Lock()
 
+#: One interactive browser at a time. Two Playwright sync connections to the same
+#: Chrome time out, and two humans clicking in the same window would confuse each
+#: other anyway. Held for the life of the run, including the wait for Done.
+_BRIDGE = threading.Lock()
+
+
+def _claim_bridge(run: Run, store: Path | None) -> bool:
+    if _BRIDGE.acquire(blocking=False):
+        return True
+    run.status = "failed"
+    run.outcome = "blocked"
+    run.message = (
+        "another browser task is already open. Finish it (press Save session, "
+        "Capture destination or Done), then try again."
+    )
+    run.finished = time.time()
+    save_run(store, run)
+    return False
+
 
 def save_run(store: Path | None, run: Run) -> None:
     """Persist a run snapshot into SQLite so reload/restart never loses it."""
@@ -455,6 +474,8 @@ def _session_worker(run: Run, site: str, home: Path, store: Path | None) -> None
 
     from . import browserbridge, sessions
 
+    if not _claim_bridge(run, store):
+        return
     browser = None
     try:
         if site not in sessions.SITES:
@@ -528,6 +549,7 @@ def _session_worker(run: Run, site: str, home: Path, store: Path | None) -> None
         run.error = f"{type(error).__name__}: {error}"
         run.message = run.error
     finally:
+        _BRIDGE.release()
         run.finished = time.time()
         save_run(store, run)
 
@@ -542,26 +564,30 @@ def pick_destination(urls: list[str], listing: str) -> str:
     from . import resolve
 
     listing_host = urlsplit(listing).netloc.lower()
-    candidates: list[str] = []
+    fillable: list[str] = []
+    boards: list[str] = []
     for url in urls:
         if not url or not url.startswith(("http://", "https://")):
             continue
         host = urlsplit(url).netloc.lower()
         if host == listing_host:
             continue
-        if resolve.looks_like_aggregator(url):
-            continue
         if resolve.board_for_host(host):
+            boards.append(url)
+            continue
+        if resolve.looks_like_aggregator(url):
             continue
         lowered = url.lower()
         if any(word in lowered for word in ("/login", "/signin", "/sign-in", "/account", "google.com", "facebook.com")):
             continue
-        candidates.append(url)
+        fillable.append(url)
 
-    for url in candidates:
-        if getattr(resolve.classify(url), "ats", ""):
+    for url in fillable:
+        if resolve.classify(url).ats:
             return url
-    return candidates[0] if candidates else ""
+    # A hand-off to a board that needs an account is still where the application
+    # happens; saving it turns "aggregator" into "needs an account on Reed".
+    return fillable[0] if fillable else (boards[0] if boards else "")
 
 
 def start_resolve(
@@ -599,6 +625,8 @@ def start_resolve(
 def _resolve_worker(run: Run, store: Path, home: Path, url: str) -> None:
     from . import browserbridge
 
+    if not _claim_bridge(run, store):
+        return
     browser = None
     try:
         run.status = "running"
@@ -663,6 +691,7 @@ def _resolve_worker(run: Run, store: Path, home: Path, url: str) -> None:
         run.error = f"{type(error).__name__}: {error}"
         run.message = run.error
     finally:
+        _BRIDGE.release()
         run.finished = time.time()
         save_run(store, run)
 

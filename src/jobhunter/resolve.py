@@ -73,6 +73,7 @@ ACCOUNT_BOARDS = {
     "totaljobs.com": "Totaljobs runs applications behind its own account",
     "seek.com.au": "SEEK applies through a SEEK account",
     "efinancialcareers.": "eFinancialCareers applies through an eFinancialCareers account",
+    "viewjobs.com.au": "ViewJobs keeps its apply form behind a ViewJobs sign-in",
 }
 
 #: Map host markers to short board slugs matching ``sessions.SITES``.
@@ -83,6 +84,7 @@ BOARD_HOSTS: tuple[tuple[str, str], ...] = (
     ("totaljobs", "totaljobs.com"),
     ("seek", "seek.com.au"),
     ("efinancialcareers", "efinancialcareers."),
+    ("viewjobs", "viewjobs.com.au"),
 )
 
 #: Known ATS hosts that are detected even when no automated filler exists yet.

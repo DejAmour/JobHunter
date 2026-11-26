@@ -270,8 +270,42 @@ def test_pick_destination_ignores_the_listing_and_aggregator_tabs():
         )
         == "https://careers.someagency.test/apply/42"
     )
-    assert runs.pick_destination([listing, "https://www.reed.co.uk/jobs/x/1"], listing) == ""
+    # A hand-off to an account board is still where the application happens.
+    assert runs.pick_destination([listing, "https://www.reed.co.uk/jobs/x/1"], listing) == "https://www.reed.co.uk/jobs/x/1"
     assert runs.pick_destination([listing], listing) == ""
+    # A fillable form beats a board when both are open.
+    assert (
+        runs.pick_destination(
+            [listing, "https://www.reed.co.uk/jobs/x/1", "https://jobs.lever.co/acme/1"],
+            listing,
+        )
+        == "https://jobs.lever.co/acme/1"
+    )
+
+
+def test_viewjobs_is_an_account_board_not_an_unknown_site():
+    from jobhunter import resolve
+
+    classified = resolve.classify(
+        "https://www.viewjobs.com.au/listing/15d781d7-6150-49ab-b6a9-6fe165128a8e"
+    )
+    assert classified.category == "account_board"
+    assert classified.board == "viewjobs"
+    assert classified.needs_account is True
+    assert resolve.coverage_bucket(classified) == "needs-account"
+
+
+def test_only_one_interactive_browser_runs_at_a_time(store):
+    job_id = add_job(store, url="https://www.adzuna.com.au/details/1", title="X")
+    run = runs.Run(id="second", job_id=job_id, kind="resolve")
+    runs._BRIDGE.acquire()
+    try:
+        assert runs._claim_bridge(run, store) is False
+    finally:
+        runs._BRIDGE.release()
+    assert run.status == "failed"
+    assert run.outcome == "blocked"
+    assert "another browser task" in run.message
 
 
 def test_pasting_the_listing_back_is_rejected_as_a_destination(store, config_path):

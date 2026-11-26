@@ -23,6 +23,7 @@ SITES = {
     "totaljobs": "https://www.totaljobs.com/account/signin",
     "seek": "https://www.seek.com.au/oauth/login",
     "efinancialcareers": "https://www.efinancialcareers.co.uk/login",
+    "viewjobs": "https://www.viewjobs.com.au/login",
 }
 
 

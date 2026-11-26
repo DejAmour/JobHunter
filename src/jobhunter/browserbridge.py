@@ -123,7 +123,7 @@ def attach(playwright, port: int = PORT):
     """Connect Playwright to the running real browser, or None."""
     if not running(port):
         return None
-    return playwright.chromium.connect_over_cdp(endpoint(port))
+    return playwright.chromium.connect_over_cdp(endpoint(port), timeout=60_000)
 
 
 def open_page(browser, url: str = ""):
