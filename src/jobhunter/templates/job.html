@@ -98,17 +98,28 @@
         <div class="small muted">
           {{ classification.next_action }}
         </div>
+        {% if destination_rejected %}
+          <div class="small" style="margin-top:8px; color:var(--accent)">
+            That is still the aggregator listing. Click Apply first, then paste the page the employer opened.
+          </div>
+        {% endif %}
         <div class="row" style="margin-top:10px">
+          <form class="inline" method="post" action="{{ url_for('resolve_in_browser', job_id=job['id']) }}">
+            <button type="submit">Resolve in my browser</button>
+          </form>
           <a class="small" href="{{ classification.url }}" target="_blank" rel="noopener">Open listing in browser</a>
         </div>
+        <div class="small faint" style="margin-top:4px">
+          Opens the listing in your own Chrome/Edge. Click Apply there, let the employer's page open, then press Capture destination in the progress panel here.
+        </div>
         <form method="post" action="{{ url_for('resolve_destination', job_id=job['id']) }}" style="margin-top:12px">
-          <div class="small">Paste destination URL</div>
+          <div class="small">Or paste the destination URL</div>
           <div class="row" style="margin-top:4px">
             <input name="resolved_url" placeholder="https://job-boards.greenhouse.io/..." style="min-width:280px; flex:1">
             <button type="submit" class="ghost">Save destination</button>
           </div>
           <div class="small faint" style="margin-top:4px">
-            Open the listing, click Apply, then paste the employer's own form URL here. The original listing link is kept for de-duplication.
+            The employer's own form, not the Adzuna/Reed page you started from. The original listing link is kept for de-duplication.
           </div>
         </form>
 
@@ -287,7 +298,11 @@
     actions.replaceChildren();
     if (data.status === "waiting") {
       const done = document.createElement("button");
-      done.textContent = "Done — close the browser";
+      done.textContent = data.kind === "resolve"
+        ? "Capture destination"
+        : data.kind === "session"
+          ? "Save session"
+          : "Done — close the browser";
       done.onclick = async () => {
         done.disabled = true;
         await fetch(`/runs/${runID}/release`, { method: "POST" });
@@ -314,6 +329,10 @@
       if (hint) hint.hidden = true;
       const again = document.getElementById("run-again");
       if (again) again.hidden = false;
+      const reload = document.createElement("a");
+      reload.href = window.location.pathname;
+      reload.textContent = "reload this page";
+      actions.append(reload);
     }
     if (["queued", "running", "waiting"].includes(data.status)) setTimeout(poll, 2000);
   }

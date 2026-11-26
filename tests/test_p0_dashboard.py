@@ -12,6 +12,15 @@ import pytest
 from jobhunter import db, runs, web
 
 
+def wait_until(predicate, timeout: float = 5.0) -> bool:
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        if predicate():
+            return True
+        time.sleep(0.02)
+    return False
+
+
 @pytest.fixture(autouse=True)
 def clean_runs():
     runs._RUNS.clear()
@@ -99,7 +108,7 @@ def test_aggregator_job_shows_paste_box_and_reclassifies_after_paste(store, conf
     client = web.create_app(store, config_path).test_client()
 
     before = client.get(f"/jobs/{job_id}").get_data(as_text=True)
-    assert "Paste destination URL" in before
+    assert "destination URL" in before
     assert "Open listing in browser" in before
     assert "Fill the form" not in before
 
@@ -239,6 +248,86 @@ def test_filling_an_aggregator_without_a_destination_ends_named_and_without_spen
     assert payload["outcome"] == "aggregator hand-off required"
     assert "aggregator" in payload["message"].lower()
     assert "Paste destination URL" in payload["message"] or "paste the employer url" in payload["message"].lower()
+
+
+def test_pick_destination_ignores_the_listing_and_aggregator_tabs():
+    listing = "https://www.adzuna.com.au/details/5965487293"
+    assert (
+        runs.pick_destination(
+            [
+                listing,
+                "https://www.adzuna.com.au/land/ad/5965487293?aztt=x",
+                "about:blank",
+                "https://jobs.lever.co/acme/abc-123",
+            ],
+            listing,
+        )
+        == "https://jobs.lever.co/acme/abc-123"
+    )
+    assert (
+        runs.pick_destination(
+            [listing, "https://careers.someagency.test/apply/42"], listing
+        )
+        == "https://careers.someagency.test/apply/42"
+    )
+    assert runs.pick_destination([listing, "https://www.reed.co.uk/jobs/x/1"], listing) == ""
+    assert runs.pick_destination([listing], listing) == ""
+
+
+def test_pasting_the_listing_back_is_rejected_as_a_destination(store, config_path):
+    job_id = add_job(
+        store,
+        url="https://www.adzuna.com.au/details/5965487293?utm_medium=api&utm_source=4c0ce9d0",
+        title="Junior Investment Analyst",
+        company="RIVA Recruitment",
+    )
+    client = web.create_app(store, config_path).test_client()
+
+    response = client.post(
+        f"/jobs/{job_id}/resolve",
+        data={"resolved_url": "https://www.adzuna.com.au/details/5965487293"},
+        follow_redirects=True,
+    )
+    assert response.status_code == 200
+    assert "still the aggregator listing" in response.get_data(as_text=True)
+
+    with db.connect(store) as connection:
+        row = connection.execute("SELECT resolved_url FROM jobs WHERE id = ?", (job_id,)).fetchone()
+    assert row["resolved_url"] == ""
+
+
+def test_resolve_in_browser_starts_a_run_and_saves_a_captured_destination(store, config_path, monkeypatch):
+    job_id = add_job(
+        store,
+        url="https://www.adzuna.com.au/details/5965487293",
+        title="Junior Investment Analyst",
+        company="RIVA Recruitment",
+    )
+    seen: dict = {}
+
+    def fake_worker(run, store_arg, home_arg, url):
+        seen["url"] = url
+        with db.connect(store_arg) as connection:
+            db.set_resolved_url(connection, run.job_id, "https://jobs.workable.com/acme/j/ABC")
+        run.status = "done"
+        run.outcome = "destination captured"
+        run.message = "https://jobs.workable.com/acme/j/ABC"
+        run.finished = time.time()
+        runs.save_run(store_arg, run)
+
+    monkeypatch.setattr(runs, "_resolve_worker", fake_worker)
+    client = web.create_app(store, config_path).test_client()
+
+    response = client.post(f"/jobs/{job_id}/resolve-browser")
+    assert response.status_code == 302
+    run_id = response.headers["Location"].split("run=")[1]
+    assert wait_until(lambda: client.get(f"/runs/{run_id}.json").get_json()["outcome"] == "destination captured")
+    payload = client.get(f"/runs/{run_id}.json").get_json()
+    assert payload["outcome"] == "destination captured"
+
+    body = client.get(f"/jobs/{job_id}").get_data(as_text=True)
+    assert "Fill the form" in body
+    assert "jobs.workable.com/acme/j/ABC" in body
 
 
 def test_dashboard_session_login_starts_a_session_run(store, config_path, monkeypatch):

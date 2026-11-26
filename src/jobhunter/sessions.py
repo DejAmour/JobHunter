@@ -12,9 +12,9 @@ Nothing here types a credential, and nothing stores one.
 
 from __future__ import annotations
 
-import json
 import sys
 from pathlib import Path
+from urllib.parse import urlsplit
 
 SITES = {
     "indeed": "https://uk.indeed.com",
@@ -59,6 +59,24 @@ def locked_text(text: str) -> bool:
     return any(word in lowered for word in LOCK_WORDS)
 
 
+#: What a signed-in board page says. Used after a session capture so "saved"
+#: cannot quietly mean "saved the sign-in page's cookies".
+SIGNED_IN_WORDS = (
+    "sign out",
+    "log out",
+    "my account",
+    "my reed",
+    "my profile",
+    "signed in as",
+    "your applications",
+)
+
+
+def looks_signed_in(text: str) -> bool:
+    lowered = (text or "").lower()
+    return any(word in lowered for word in SIGNED_IN_WORDS)
+
+
 def page_text(page) -> str:
     try:
         return page.inner_text("body") or ""
@@ -75,40 +93,39 @@ def login(site: str, home: Path) -> int:
         print(f"unknown site {site!r}; choose from {', '.join(SITES)}")
         return 2
 
-    try:
-        from playwright.sync_api import sync_playwright
-    except ImportError:
-        print("playwright is not installed: pip install playwright && playwright install chromium")
-        return 2
+    from . import browserbridge
 
     target = path_for(site, home)
     target.parent.mkdir(parents=True, exist_ok=True)
 
-    print(f"opening {SITES[site]} in a browser window")
+    print(f"opening {SITES[site]} in your real Chrome/Edge")
     print("sign in there — the password never passes through this tool.")
     print("when you can see your account, come back here and press Enter.\n")
 
+    try:
+        browserbridge.launch(home, SITES[site])
+        from playwright.sync_api import sync_playwright
+    except browserbridge.BrowserUnavailable as error:
+        print(error)
+        return 2
+    except ImportError:
+        print("playwright is not installed: pip install playwright && playwright install chromium")
+        return 2
+
     with sync_playwright() as pw:
-        browser = pw.chromium.launch(headless=False)
-        context = browser.new_context(
-            locale="en-GB",
-            user_agent=(
-                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
-                "(KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
-            ),
-        )
-        page = context.new_page()
-        page.goto(SITES[site], wait_until="domcontentloaded", timeout=60_000)
+        browser = browserbridge.attach(pw)
+        if browser is None:
+            print("could not attach to the browser; close every Chrome/Edge window and retry")
+            return 2
+        context, page = browserbridge.open_page(browser, SITES[site])
         try:
             input("press Enter once you are signed in: ")
         except (EOFError, KeyboardInterrupt):
             print("\ncancelled")
-            context.close()
-            browser.close()
             return 1
-        context.storage_state(path=str(target))
-        context.close()
-        browser.close()
+        host = urlsplit(SITES[site]).hostname or ""
+        cookies = browserbridge.save_site_state(context, target, host)
+        signed_in = looks_signed_in(page_text(page))
 
     # Best effort: make the file private to this account.
     try:
@@ -118,13 +135,10 @@ def login(site: str, home: Path) -> int:
     except OSError:
         pass
 
-    cookies = 0
-    try:
-        cookies = len(json.loads(target.read_text(encoding="utf-8")).get("cookies", []))
-    except (OSError, ValueError):
-        pass
     print(f"saved {cookies} cookies to {target}")
-    print("discovery will use it automatically when the file exists.")
+    if not signed_in:
+        print("warning: the page did not look signed in; sign in, then run this again")
+    print("discovery and fills will use it when the file exists.")
     return 0
 
 

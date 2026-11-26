@@ -28,3 +28,16 @@ def test_the_reset_hint_names_the_recovery_command():
     source = inspect.getsource(sessions.login_workday)
     assert "account recover" in source
     assert "not retrying" in source
+
+
+def test_saving_a_sign_in_page_is_not_the_same_as_saving_a_session():
+    assert sessions.looks_signed_in("My account · Sign out · My applications")
+    assert sessions.looks_signed_in("Signed in as jed@example.test")
+    assert not sessions.looks_signed_in("Sign in with email | Continue with Google")
+    assert not sessions.looks_signed_in("")
+
+
+def test_every_dashboard_board_has_a_sign_in_url():
+    for site, url in sessions.SITES.items():
+        assert url.startswith("https://"), site
+    assert {"reed", "indeed", "linkedin", "totaljobs", "seek", "efinancialcareers"} <= set(sessions.SITES)

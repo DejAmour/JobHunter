@@ -18,6 +18,7 @@ import time
 import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from . import db
 
@@ -48,6 +49,7 @@ class Run:
     notes: list[str] = field(default_factory=list)
     screenshot: str = ""
     trace: str = ""
+    site_cookies: int = 0
     submitted: bool = False
     error: str = ""
     started: float = field(default_factory=time.time)
@@ -240,17 +242,20 @@ def get(run_id: str, *, store: Path | None = None) -> Run | None:
         return None
 
 
-def latest_for(store: Path, job_id: int) -> Run | None:
-    """Most recent fill run for a job, from memory if active else from SQLite."""
+def latest_for(store: Path, job_id: int, *, kind: str = "") -> Run | None:
+    """Most recent run for a job, from memory if active else from SQLite."""
     active = active_for(job_id)
     if active is not None:
         return active
+    sql = "SELECT * FROM runs WHERE job_id = ?"
+    params: list = [job_id]
+    if kind:
+        sql += " AND kind = ?"
+        params.append(kind)
+    sql += " ORDER BY started_at DESC LIMIT 1"
     try:
         with db.connect(store) as connection:
-            row = connection.execute(
-                "SELECT * FROM runs WHERE job_id = ? AND kind = 'fill' ORDER BY started_at DESC LIMIT 1",
-                (job_id,),
-            ).fetchone()
+            row = connection.execute(sql, params).fetchone()
         return _row_to_run(row) if row is not None else None
     except Exception:  # noqa: BLE001
         return None
@@ -448,8 +453,9 @@ def start_session_login(site: str, home: Path, *, store: Path | None = None) -> 
 def _session_worker(run: Run, site: str, home: Path, store: Path | None) -> None:
     import os
 
-    from . import sessions
+    from . import browserbridge, sessions
 
+    browser = None
     try:
         if site not in sessions.SITES:
             raise ValueError(f"unknown board {site!r}")
@@ -459,23 +465,29 @@ def _session_worker(run: Run, site: str, home: Path, store: Path | None) -> None
         target.parent.mkdir(parents=True, exist_ok=True)
 
         run.status = "running"
-        run.message = f"opening {sessions.SITES[site]}"
+        run.message = f"starting your browser at {sessions.SITES[site]}"
         save_run(store, run)
 
+        # A real Chrome/Edge, not the bundled Chromium: Reed's sign-in rejects
+        # the latter with a Cloudflare 403 and Google's "may not be secure".
+        # The dedicated profile on its own port means the everyday browser is
+        # never touched, and the window is left open for the next run.
+        browserbridge.launch(home, sessions.SITES[site])
+
         with sync_playwright() as pw:
-            browser = pw.chromium.launch(headless=False)
-            context = browser.new_context(
-                locale="en-GB",
-                user_agent=(
-                    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
-                    "(KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
-                ),
-            )
-            page = context.new_page()
-            page.goto(sessions.SITES[site], wait_until="domcontentloaded", timeout=60_000)
+            browser = browserbridge.attach(pw)
+            if browser is None:
+                raise browserbridge.BrowserUnavailable(
+                    "the browser did not expose a debugging port; close every Chrome/Edge "
+                    "window and press Sign in again"
+                )
+            context, page = browserbridge.open_page(browser, sessions.SITES[site])
 
             run.status = "waiting"
-            run.message = f"sign in to {site} in the open browser window, then press Save session here"
+            run.message = (
+                f"sign in to {site} in the browser window that just opened, then press "
+                "'Save session' here"
+            )
             save_run(store, run)
 
             run.release.wait(HOLD_SECONDS)
@@ -483,27 +495,171 @@ def _session_worker(run: Run, site: str, home: Path, store: Path | None) -> None
             run.message = f"saving {site} session cookies"
             save_run(store, run)
 
-            context.storage_state(path=str(target))
-            context.close()
-            browser.close()
+            host = urlsplit(sessions.SITES[site]).hostname or ""
+            run.site_cookies = browserbridge.save_site_state(context, target, host)
+            try:
+                signed_in = sessions.looks_signed_in(page.inner_text("body") or "")
+            except Exception:  # noqa: BLE001
+                signed_in = False
 
         try:
             os.chmod(target, 0o600)
         except OSError:
             pass
 
-        cookies = 0
-        try:
-            cookies = len(json.loads(target.read_text(encoding="utf-8")).get("cookies", []))
-        except (OSError, ValueError):
-            pass
-
         run.status = "done"
-        run.outcome = "session saved"
-        run.message = f"saved {cookies} cookies for {site}"
+        if signed_in:
+            run.outcome = "session saved"
+            run.message = f"saved {run.site_cookies} cookies for {site}"
+        else:
+            run.outcome = "session saved (not signed in)"
+            run.message = (
+                f"saved {run.site_cookies} cookies, but the page did not look signed in. "
+                f"Sign in to {site} in that window and press Save session again."
+            )
     except Exception as error:  # noqa: BLE001
+        if browser is not None:
+            try:
+                browser.close()
+            except Exception:  # noqa: BLE001
+                pass
         run.status = "failed"
-        run.outcome = "failed"
+        run.outcome = "blocked"
+        run.error = f"{type(error).__name__}: {error}"
+        run.message = run.error
+    finally:
+        run.finished = time.time()
+        save_run(store, run)
+
+
+def pick_destination(urls: list[str], listing: str) -> str:
+    """The employer page a human's Apply click produced, out of every open tab.
+
+    Copies of the listing, aggregator hosts, account boards and sign-in pages
+    are not destinations. A URL on a board we can fill wins; otherwise the
+    first other external http(s) page.
+    """
+    from . import resolve
+
+    listing_host = urlsplit(listing).netloc.lower()
+    candidates: list[str] = []
+    for url in urls:
+        if not url or not url.startswith(("http://", "https://")):
+            continue
+        host = urlsplit(url).netloc.lower()
+        if host == listing_host:
+            continue
+        if resolve.looks_like_aggregator(url):
+            continue
+        if resolve.board_for_host(host):
+            continue
+        lowered = url.lower()
+        if any(word in lowered for word in ("/login", "/signin", "/sign-in", "/account", "google.com", "facebook.com")):
+            continue
+        candidates.append(url)
+
+    for url in candidates:
+        if getattr(resolve.classify(url), "ats", ""):
+            return url
+    return candidates[0] if candidates else ""
+
+
+def start_resolve(
+    store: Path,
+    home: Path,
+    job_id: int,
+    url: str,
+) -> Run:
+    """Open an aggregator listing in the real browser and capture where Apply goes."""
+    with _LOCK:
+        running = next(
+            (
+                run
+                for run in _RUNS.values()
+                if run.kind == "resolve" and run.job_id == job_id and run.active
+            ),
+            None,
+        )
+        if running is not None:
+            return running
+        run = Run(id=uuid.uuid4().hex[:10], job_id=job_id, kind="resolve")
+        _RUNS[run.id] = run
+
+    save_run(store, run)
+    thread = threading.Thread(
+        target=_resolve_worker,
+        args=(run, store, home, url),
+        name=f"resolve-{job_id}",
+        daemon=True,
+    )
+    thread.start()
+    return run
+
+
+def _resolve_worker(run: Run, store: Path, home: Path, url: str) -> None:
+    from . import browserbridge
+
+    browser = None
+    try:
+        run.status = "running"
+        run.message = f"opening {url} in your browser"
+        save_run(store, run)
+
+        browserbridge.launch(home, url)
+        from playwright.sync_api import sync_playwright
+
+        with sync_playwright() as pw:
+            browser = browserbridge.attach(pw)
+            if browser is None:
+                raise browserbridge.BrowserUnavailable(
+                    "the browser did not expose a debugging port; close every Chrome/Edge "
+                    "window and press Resolve again"
+                )
+            context, page = browserbridge.open_page(browser, url)
+            before = {id(item): item.url for item in context.pages}
+
+            run.status = "waiting"
+            run.message = (
+                "in the browser window: click Apply, let the employer's page open, "
+                "then press Capture destination here"
+            )
+            save_run(store, run)
+
+            run.release.wait(HOLD_SECONDS)
+            run.status = "running"
+            run.message = "reading the tabs that are open"
+            save_run(store, run)
+
+            urls = [
+                item.url
+                for item in context.pages
+                if id(item) not in before or item.url != before[id(item)]
+            ]
+
+        destination = pick_destination(urls, url)
+        if not destination:
+            hosts = sorted({urlsplit(candidate).netloc for candidate in urls if candidate})
+            run.status = "failed"
+            run.outcome = "destination not captured"
+            run.message = (
+                "no employer page was open. Click Apply in the browser window first; if it "
+                f"stays on the listing, open the employer's page yourself. Tabs seen: {', '.join(hosts) or 'none'}"
+            )
+            return
+
+        with db.connect(store) as connection:
+            db.set_resolved_url(connection, run.job_id, destination)
+        run.status = "done"
+        run.outcome = "destination captured"
+        run.message = destination
+    except Exception as error:  # noqa: BLE001
+        if browser is not None:
+            try:
+                browser.close()
+            except Exception:  # noqa: BLE001
+                pass
+        run.status = "failed"
+        run.outcome = "blocked"
         run.error = f"{type(error).__name__}: {error}"
         run.message = run.error
     finally:

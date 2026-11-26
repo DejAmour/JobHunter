@@ -397,6 +397,7 @@ def create_app(store: Path, config_path: Path) -> Flask:
             session_present=has_board_session,
             session_run=session_run,
             effective_url=db.effective_url(row),
+            destination_rejected=request.args.get("destination") == "rejected",
         )
 
     @app.post("/jobs/<int:job_id>/decision")
@@ -451,11 +452,25 @@ def create_app(store: Path, config_path: Path) -> Flask:
             row = connection.execute("SELECT id FROM jobs WHERE id = ?", (job_id,)).fetchone()
             if row is None:
                 abort(404)
-            if destination:
-                db.set_resolved_url(connection, job_id, destination)
-            else:
+            if not destination:
                 connection.execute("UPDATE jobs SET resolved_url = '' WHERE id = ?", (job_id,))
+            elif resolve.classify(destination).category == "aggregator":
+                # Pasting the listing back is not a destination; it would only hide
+                # the hand-off behind a link that still has no form.
+                return redirect(url_for("job", job_id=job_id, destination="rejected"))
+            else:
+                db.set_resolved_url(connection, job_id, destination)
         return redirect(url_for("job", job_id=job_id))
+
+    @app.post("/jobs/<int:job_id>/resolve-browser")
+    def resolve_in_browser(job_id: int):
+        """Open the listing in the real browser and capture the employer tab."""
+        with _connect(store) as connection:
+            row = connection.execute("SELECT * FROM jobs WHERE id = ?", (job_id,)).fetchone()
+        if row is None:
+            abort(404)
+        run = runs.start_resolve(store, home, job_id, db.effective_url(row))
+        return redirect(url_for("job", job_id=job_id, run=run.id))
 
     @app.post("/jobs/<int:job_id>/closed")
     def toggle_closed(job_id: int):
