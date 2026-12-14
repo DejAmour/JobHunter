@@ -469,6 +469,31 @@ def start_session_login(site: str, home: Path, *, store: Path | None = None) -> 
     return run
 
 
+def _looks_signed_in(page) -> bool:
+    """Whether the page reads as signed in, re-read once after a reload.
+
+    The first read often lands while the login URL is still showing: the site
+    redirects to the signed-in page only after the session cookie is in place,
+    which can take a moment. A reload plus a short wait turns "saved 16 cookies,
+    but the page did not look signed in" into an accurate verdict.
+    """
+    from . import sessions
+
+    for attempt in range(2):
+        try:
+            if sessions.looks_signed_in(page.inner_text("body") or ""):
+                return True
+        except Exception:  # noqa: BLE001
+            pass
+        if attempt == 0:
+            try:
+                page.reload(wait_until="domcontentloaded", timeout=20_000)
+                page.wait_for_timeout(2_500)
+            except Exception:  # noqa: BLE001
+                return False
+    return False
+
+
 def _session_worker(run: Run, site: str, home: Path, store: Path | None) -> None:
     import os
 
@@ -518,10 +543,7 @@ def _session_worker(run: Run, site: str, home: Path, store: Path | None) -> None
 
             host = urlsplit(sessions.SITES[site]).hostname or ""
             run.site_cookies = browserbridge.save_site_state(context, target, host)
-            try:
-                signed_in = sessions.looks_signed_in(page.inner_text("body") or "")
-            except Exception:  # noqa: BLE001
-                signed_in = False
+            signed_in = _looks_signed_in(page)
 
         try:
             os.chmod(target, 0o600)
