@@ -7,14 +7,7 @@
 base = "../content.toml"
 label = "Risk"
 
-summary = """
-Investment analyst with three years' experience in fund and investment research and multi-asset portfolio
-management. Researched funds across a c.£80m, 16-portfolio service of three strategies and seven risk
-profiles, covering asset allocation, portfolio stress testing and performance attribution. MSc
-Mathematical Finance (Distinction) with Stochastic Calculus and Probability Theory, and VaR and Expected
-Shortfall modelling built in coursework and a hackathon risk engine. Targeting investment risk, portfolio
-risk and risk analytics roles.
-"""
+summary = ""
 
 [[skills]]
 name = "Risk and performance"
@@ -36,22 +29,10 @@ items = [
 ]
 
 [[skills]]
-name = "Portfolio and research"
-items = [
-  "multi-asset portfolio management",
-  "asset allocation",
-  "fund and manager research",
-  "valuation",
-  "trade execution",
-]
-
-[[skills]]
 name = "Data and tools"
 items = [
-  "Python",
   "Excel and VBA",
   "Morningstar Direct",
   "Refinitiv",
-  "financial modelling",
-  "statistical analysis",
+  "Python",
 ]

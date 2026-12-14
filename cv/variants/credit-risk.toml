@@ -8,13 +8,7 @@
 base = "../content.toml"
 label = "Credit Risk"
 
-summary = """
-Investment analyst with three years' experience in fund and investment research, including fixed income
-fund research, within a c.£80m, 16-portfolio service of three strategies and seven risk profiles. Assessed
-funds and managers across asset classes to support portfolio selection and asset allocation. MSc
-Mathematical Finance (Distinction), CISI Investment Advice Diploma and CFA IMC. Targeting fixed income
-research, credit research and credit risk roles.
-"""
+summary = ""
 
 [[skills]]
 name = "Fixed income and fund research"
@@ -44,6 +38,4 @@ items = [
   "Excel and VBA",
   "Morningstar Direct",
   "Refinitiv",
-  "financial modelling",
-  "statistical analysis",
 ]
