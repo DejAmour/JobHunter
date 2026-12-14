@@ -15,7 +15,7 @@ from pathlib import Path
 
 import pytest
 
-from jobhunter import db, runs, web
+from jobhunter import db, fill, runs, web
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -247,3 +247,80 @@ def test_pressing_read_the_boards_starts_a_run(store, config_path, monkeypatch):
 
     assert response.status_code == 302
     assert "run=" in response.headers["Location"]
+
+
+def test_a_held_browser_resumes_when_the_page_changes(monkeypatch):
+    """Signing in changes the page; the run must notice, not just wait."""
+
+    class Page:
+        calls = 0
+
+        def evaluate(self, script):
+            Page.calls += 1
+            if Page.calls == 1:  # the state when the hold began
+                return {"url": "https://acme.myworkday.com/signin", "passwords": 1, "fields": 2}
+            return {"url": "https://acme.myworkday.com/apply", "passwords": 0, "fields": 9}
+
+    run = runs.Run(id="run-hold-resume", job_id=1, status="running")
+    monkeypatch.setattr(runs, "HOLD_SECONDS", 10)
+    resumed = runs._hold(run, None, Page(), resume_on_change=True)
+    assert resumed is True
+    assert run.status == "running"
+
+
+def test_a_held_browser_waits_for_done_when_nothing_may_be_resumed(monkeypatch):
+    run = runs.Run(id="run-hold-done", job_id=1, status="running")
+    monkeypatch.setattr(runs, "HOLD_SECONDS", 10)
+    run.release.set()
+    assert runs._hold(run, None, None, resume_on_change=False) is False
+
+
+def test_a_broken_fill_is_not_held(tmp_path, monkeypatch):
+    page = tmp_path / "page.html"
+    page.write_text("<html><body><p>hi</p></body></html>", encoding="utf-8")
+
+    class Failing(fill.Ats):
+        name = "failing"
+
+        def fill_form(self, page, values, ctx, report):
+            report.error = "the employer's form is broken"
+
+    monkeypatch.setitem(fill.FILLERS, "failing", Failing)
+    held = []
+    fill.run(
+        page.as_uri(), fill.Values(), ats="failing", headless=True,
+        hold=lambda page, resume: held.append(resume) or False,
+    )
+    assert held == []
+
+
+def test_a_sign_in_wall_is_held_then_resumed_and_filled_again(tmp_path, monkeypatch):
+    page = tmp_path / "page.html"
+    page.write_text("<html><body><input name='email'></body></html>", encoding="utf-8")
+    calls = []
+
+    class Wall(fill.Ats):
+        name = "wall"
+
+        def fill_form(self, page, values, ctx, report):
+            calls.append("fill")
+            if len(calls) == 1:
+                report.error = "sign-in required: register this employer once"
+            else:
+                report.filled.append("email")
+
+    monkeypatch.setitem(fill.FILLERS, "wall", Wall)
+    held, published = [], []
+
+    def hold(page, resume):
+        held.append(resume)
+        return len(held) == 1  # the human signed in once
+
+    report = fill.run(
+        page.as_uri(), fill.Values(), ats="wall", headless=True, hold=hold,
+        on_report=lambda r: published.append(r.error),
+    )
+    assert held == [True, False]
+    assert published and "sign-in" in published[0]
+    assert calls == ["fill", "fill"]
+    assert report.filled == ["email"]

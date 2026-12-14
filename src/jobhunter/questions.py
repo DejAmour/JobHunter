@@ -224,6 +224,21 @@ def _rule_salary(label: str, ctx: Context) -> Answer:
     return Answer(value, "review", "answer bank: salary_expectation; check it suits this role")
 
 
+def _rule_start_date(label: str, ctx: Context) -> Answer:
+    """A start date is a date, not a notice period.
+
+    "4 weeks from today" is the standing answer; it is computed here rather
+    than stored so it cannot go stale. A bank value wins if one is set.
+    """
+    from datetime import date, timedelta
+
+    explicit = ctx.get("start_date")
+    if explicit:
+        return Answer(explicit, "certain", "answer bank: start_date")
+    when = date.today() + timedelta(weeks=4)
+    return Answer(when.isoformat(), "certain", f"4 weeks from today ({when.isoformat()})")
+
+
 # Questions whose own wording trips the protected list, answered before it runs.
 # The Disability Confident scheme names disability in the question itself; the
 # decision being asked for is whether to join it, and the candidate has stated
@@ -301,6 +316,14 @@ RULES: tuple[tuple[re.Pattern[str], object], ...] = (
         _rule_authorised,
     ),
     (
+        re.compile(
+            r"start date|date.{0,40}start|available to start|when.{0,30}(?:start|join|commence)"
+            r"|earliest.{0,20}(?:start|join|availability)",
+            re.I,
+        ),
+        _rule_start_date,
+    ),
+    (
         re.compile(r"notice period|when can you start|available to start|earliest start", re.I),
         lambda label, ctx: _from_bank(ctx, "notice_period"),
     ),
@@ -350,7 +373,11 @@ RULES: tuple[tuple[re.Pattern[str], object], ...] = (
     ),
     (
         re.compile(r"\b2[.:]1\b|first[- ]class|degree classification|degree result", re.I),
-        lambda label, ctx: Answer("", "review", "your degree result: answer this yourself"),
+        lambda label, ctx: Answer(
+            "Yes" if "distinction" in ctx.get("education_result").lower() else "",
+            "review",
+            "MSc Mathematical Finance, Distinction (2026) - confirm this satisfies the 2:1 requirement",
+        ),
     ),
     (
         re.compile(r"universit|which (?:school|college)|institution", re.I),

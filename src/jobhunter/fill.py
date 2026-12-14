@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import re
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -46,6 +46,11 @@ def detect_ats(url: str) -> str:
         if any(host in lowered for host in hosts):
             return name
     return ""
+
+
+#: An error a human can clear by signing in in the open browser. Those runs
+#: wait and resume; every other error ends the run with its reason.
+_HOLDABLE = re.compile(r"sign[- ]in|sign in|account|password|verification|locked", re.I)
 
 
 @dataclass
@@ -2144,13 +2149,34 @@ def fill_questions(page, ctx, selector: str, report: FillReport, *, report_unmat
 
         label = questions.question_text(element)
         if _is_date_field(element):
-            # A date is not a sentence: "Available immediately" in a date box is
-            # a failed validation, and a guessed date is a claim about him.
-            report.questions_review.append(
-                (label or name, "date field: needs a real date, fill it yourself")
-            )
+            # A date is not a sentence. The start-date rule knows how to answer
+            # one; anything else is still the human's, because a guessed date is
+            # a claim about him.
+            answer = questions.answer_for(label, ctx)
+            if answer and re.match(r"^\d{4}-\d{2}-\d{2}", answer.value or ""):
+                try:
+                    element.fill(answer.value)
+                    report.questions_answered.append((label or name, answer.value))
+                except Exception:  # noqa: BLE001
+                    report.questions_review.append(
+                        (label or name, "date field: could not write the date")
+                    )
+            else:
+                report.questions_review.append(
+                    (label or name, "date field: needs a real date, fill it yourself")
+                )
             continue
-        answer = questions.answer_for(label, ctx)
+
+        local_ctx = ctx
+        if ctx is not None and widget == "number" and "salary" in (label or "").lower():
+            # A number box cannot take "£50,000 - £65,000"; the bank keeps the
+            # single figure for exactly that case.
+            single = ctx.get("salary_expectation_single")
+            if single:
+                local_ctx = replace(
+                    ctx, answers={**ctx.answers, "salary_expectation": single}
+                )
+        answer = questions.answer_for(label, local_ctx)
         if answer is None:
             # Not a question this engine claims to answer.
             if report_unmatched:
@@ -2465,6 +2491,7 @@ def run(
     advance: bool = False,
     headless: bool = True,
     hold: bool | object = False,
+    on_report=None,
     screenshot_dir: Path | None = None,
     timeout_ms: int = 45_000,
     account=None,
@@ -2621,19 +2648,48 @@ def run(
             # One call. No `if kind == "workday"`: a wizard overrides fill, a
             # single-page form implements fill_form, and run() never needs to
             # know which it is holding.
-            report = form.fill(page, values, ctx, advance=advance, login=login)
-            if handoff_note:
-                report.notes.insert(0, handoff_note)
-            if not report.error and not (
-                report.filled or report.steps or report.questions_answered
-            ):
-                # A closed posting redirects to a board index, and a page that
-                # never rendered looks the same from here: no controls, no
-                # error. Saying "nothing to fill" is the honest report.
-                report.error = (
-                    f"no form fields found at {page.url}; the posting may be closed "
-                    "or the page did not render"
+            attempts = 0
+            while True:
+                report = form.fill(page, values, ctx, advance=advance, login=login)
+                if handoff_note and attempts == 0:
+                    report.notes.insert(0, handoff_note)
+                if not report.error and not (
+                    report.filled or report.steps or report.questions_answered
+                ):
+                    # A closed posting redirects to a board index, and a page that
+                    # never rendered looks the same from here: no controls, no
+                    # error. Saying "nothing to fill" is the honest report.
+                    report.error = (
+                        f"no form fields found at {page.url}; the posting may be closed "
+                        "or the page did not render"
+                    )
+
+                # A wall a human can clear in the open browser is not the end of
+                # the run: wait, notice they signed in, and fill again. Anything
+                # else is held only so they can finish it by hand.
+                resume_after_login = bool(report.error and _HOLDABLE.search(report.error))
+                if not hold or (report.error and not resume_after_login):
+                    break
+                if on_report is not None:
+                    try:
+                        on_report(report)
+                    except Exception:  # noqa: BLE001 - reporting may not stop a run
+                        pass
+                print(
+                    "\n  the browser is open. Finish or submit the application there, "
+                    "then press Enter here to close it."
                 )
+                if callable(hold):
+                    resumed = bool(hold(page, resume_after_login))
+                else:
+                    try:
+                        input()
+                    except (EOFError, KeyboardInterrupt):
+                        pass
+                    resumed = False
+                attempts += 1
+                if not (resumed and resume_after_login and attempts < 2):
+                    break
             if report.sign_in:
                 if trace is not None:
                     trace.note("account", report.sign_in)
@@ -2673,26 +2729,6 @@ def run(
                     trace.note("submit", reason or "the page moved after submit")
                 if reason:
                     report.error = reason
-
-            if hold:
-                # The browser closes at the end of every run, which leaves no way
-                # to finish the parts this tool deliberately will not touch:
-                # disclosures, a date, a cover letter. With hold the window stays
-                # open and the run ends when you say so, not when a timer does.
-                # The dashboard passes an Event; the terminal passes input().
-                print(
-                    "\n  the browser is open. Finish or submit the application there, "
-                    "then press Enter here to close it."
-                )
-                try:
-                    if callable(hold):
-                        hold()
-                    else:
-                        input()
-                except (EOFError, KeyboardInterrupt):
-                    pass
-                report.url = page.url
-                report.required_left = required_still_empty(page)
                 # A human may have pressed the employer's Submit while the window
                 # was held. "Submitted" means the page moved to a receipt, not
                 # that a button was clicked, so the confirmation text is required.

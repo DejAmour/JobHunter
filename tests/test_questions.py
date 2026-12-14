@@ -184,10 +184,34 @@ def test_a_visa_question_is_a_sponsorship_question():
     assert answer.confidence == "certain"
 
 
-def test_a_degree_classification_is_left_to_the_candidate():
+def test_a_degree_classification_uses_the_recorded_result_and_asks_to_confirm():
     answer = questions.answer_for(
-        "Do you have, or are you on track to achieve, a 2:1 degree classification or above?", ctx()
+        "Do you have, or are you on track to achieve, a 2:1 degree classification or above?",
+        ctx(answers={"education_result": "Distinction"}),
     )
     assert answer is not None
-    assert answer.value == ""
-    assert "your degree result" in answer.reason
+    assert answer.value == "Yes"
+    assert answer.confidence == "review"
+    assert "2:1" in answer.reason
+
+    without = questions.Context(market="uk", company="X", role="Y", answers={}, profile={}, candidate={}, evidence=[], disclosures={})
+    blank = questions.answer_for("Do you have a 2:1 degree classification or above?", without)
+    assert blank is not None and blank.value == ""
+
+
+def test_a_start_date_is_four_weeks_from_today():
+    from datetime import date, timedelta
+
+    answer = questions.answer_for("What date will you be able to start?", ctx())
+    assert answer is not None
+    expected = (date.today() + timedelta(weeks=4)).isoformat()
+    assert answer.value == expected
+    assert answer.confidence == "certain"
+
+
+def test_an_explicit_start_date_wins_over_the_default():
+    answer = questions.answer_for(
+        "When can you start?", ctx(answers={"start_date": "2027-02-01"})
+    )
+    assert answer is not None
+    assert answer.value == "2027-02-01"

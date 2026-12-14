@@ -116,7 +116,11 @@ def test_ashby_fills_system_fields_and_answers_its_questions(tmp_path):
     assert {"name", "email", "resume"} <= set(report.filled)
     answered = dict(report.questions_answered)
     assert answered["LinkedIn Profile"] == "https://www.linkedin.com/in/jeddahlke"
-    assert answered["When will you be available to start?"] == "Available immediately"
+    from datetime import date, timedelta
+
+    assert answered["When will you be available to start?"] == (
+        date.today() + timedelta(weeks=4)
+    ).isoformat()
     # A blank salary expectation is reported, not invented.
     assert any("salary" in question.lower() for question, _ in report.questions_review)
 

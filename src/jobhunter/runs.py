@@ -850,7 +850,23 @@ def _fill_worker(run: Run, store: Path, config: dict, root: Path, **options) -> 
 
         waiter = None
         if options.get("hold"):
-            waiter = lambda: _hold(run, store)  # noqa: E731 - a thunk, nothing more
+            waiter = lambda page, resume_on_change: _hold(  # noqa: E731 - a thunk
+                run, store, page, resume_on_change
+            )
+
+        def publish(report) -> None:
+            """Put the report on the run before the browser is held.
+
+            Without this the page said "waiting" and nothing else: the reason
+            (an account wall, a missing answer) only existed in the worker's
+            memory until the human pressed Done.
+            """
+            _absorb(run, report)
+            run.status = "waiting"
+            run.message = (
+                "browser open: sign in or finish the form there, then press Done here"
+            )
+            save_run(store, run)
 
         report = form_fill.run(
             url,
@@ -861,6 +877,7 @@ def _fill_worker(run: Run, store: Path, config: dict, root: Path, **options) -> 
             advance=bool(options.get("advance")),
             headless=not options.get("hold"),
             hold=waiter,
+            on_report=publish,
             screenshot_dir=root / "output" / "applications" / apply_pack._slug(
                 f"{pack.job['company']}-{pack.job['title']}"
             ),
@@ -871,17 +888,7 @@ def _fill_worker(run: Run, store: Path, config: dict, root: Path, **options) -> 
             mail_config=config,
         )
 
-        run.steps = list(report.steps)
-        run.filled = list(report.filled)
-        run.empty_answers = list(report.empty_answers)
-        run.answered = list(report.questions_answered)
-        run.review = list(report.questions_review)
-        run.required_left = list(report.required_left)
-        run.notes = list(report.notes)
-        run.screenshot = report.screenshot
-        run.trace = report.trace_path
-        run.submitted = report.submitted
-        run.error = report.error
+        _absorb(run, report)
         run.outcome = _named_outcome(report)
         record_attempt(store, run.job_id, report, variant=pack.variant, market=pack.market)
 
@@ -905,17 +912,75 @@ def _fill_worker(run: Run, store: Path, config: dict, root: Path, **options) -> 
         save_run(store, run)
 
 
-def _hold(run: Run, store: Path | None = None) -> None:
-    """Keep the browser open until the dashboard says the human is finished."""
+def _absorb(run: Run, report) -> None:
+    """Copy a FillReport onto the run row, field by field."""
+    run.steps = list(report.steps)
+    run.filled = list(report.filled)
+    run.empty_answers = list(report.empty_answers)
+    run.answered = list(report.questions_answered)
+    run.review = list(report.questions_review)
+    run.required_left = list(report.required_left)
+    run.notes = list(report.notes)
+    run.screenshot = report.screenshot
+    run.trace = report.trace_path
+    run.submitted = report.submitted
+    run.error = report.error
+
+
+def _page_state(page) -> dict | None:
+    """Enough to tell that the human changed the page, and nothing more.
+
+    Field *values* are ignored on purpose: typing a password must not count as
+    progress, but the page that appears after signing in must.
+    """
+    try:
+        return page.evaluate(
+            """
+            () => ({
+              url: location.href,
+              passwords: Array.from(document.querySelectorAll('input[type=password]'))
+                .filter((el) => el.offsetParent !== null).length,
+              fields: document.querySelectorAll('input, select, textarea').length,
+            })
+            """
+        )
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _hold(
+    run: Run,
+    store: Path | None = None,
+    page=None,
+    resume_on_change: bool = False,
+) -> bool:
+    """Keep the browser open until the dashboard says the human is finished.
+
+    Returns True when the run should carry on: with ``resume_on_change`` (a
+    sign-in wall), signing in changes the page, and the filler is run again on
+    what is now showing. Without it, only the Done button ends the wait, because
+    a page that changes after a submit must not be filled a second time.
+    """
     run.status = "waiting"
-    run.message = (
-        "browser open: finish and submit the application there, then press Done here"
-    )
+    run.message = "browser open: finish and submit the application there, then press Done here"
     save_run(store, run)
-    run.release.wait(HOLD_SECONDS)
+
+    start = _page_state(page) if (page is not None and resume_on_change) else None
+    deadline = time.time() + HOLD_SECONDS
+    while time.time() < deadline:
+        if run.release.wait(2):
+            break
+        if start is not None:
+            now = _page_state(page)
+            if now is not None and now != start:
+                run.message = "the page moved; continuing to fill"
+                save_run(store, run)
+                run.status = "running"
+                return True
     run.status = "running"
     run.message = "closing the browser"
     save_run(store, run)
+    return False
 
 
 def record_attempt(store: Path, job_id: int, report, *, variant: str = "", market: str = "") -> None:
