@@ -47,6 +47,16 @@
     <option value="">employers and agencies</option>
     <option value="hide" {{ 'selected' if agency == 'hide' }}>direct employers only</option>
   </select>
+  <select name="kind">
+    <option value="">any kind of role</option>
+    <option value="early" {{ 'selected' if kind == 'early' }}>graduate &amp; internships</option>
+    <option value="graduate" {{ 'selected' if kind == 'graduate' }}>graduate schemes</option>
+    <option value="internship" {{ 'selected' if kind == 'internship' }}>internships &amp; placements</option>
+  </select>
+  <select name="board">
+    <option value="">every board</option>
+    {% for name in boards %}<option value="{{ name }}" {{ 'selected' if board == name }}>{{ name }}</option>{% endfor %}
+  </select>
   <select name="sort">
     <option value="" {{ 'selected' if not sort }}>best match (apply, coverage, newest)</option>
     <option value="newest" {{ 'selected' if sort == 'newest' }}>newest listed</option>
@@ -55,7 +65,7 @@
     <option value="company" {{ 'selected' if sort == 'company' }}>company</option>
   </select>
   <button type="submit">Filter</button>
-  {% if query or decision or country or senior or agency or sort or days != '14' %}<a class="small" href="{{ url_for('jobs') }}">clear</a>{% endif %}
+  {% if query or decision or country or senior or agency or sort or days != '14' or kind or board %}<a class="small" href="{{ url_for('jobs') }}">clear</a>{% endif %}
 </form>
 
 {% if jobs %}
@@ -90,11 +100,11 @@
 {% if pages > 1 %}
 <div class="row" style="margin-top:16px">
   {% if page > 1 %}
-    <a class="small" href="{{ url_for('jobs', q=query, decision=decision, country=country, senior=senior, agency=agency, sort=sort, days=days, page=page-1) }}">Previous</a>
+    <a class="small" href="{{ url_for('jobs', q=query, decision=decision, country=country, senior=senior, agency=agency, sort=sort, days=days, kind=kind, board=board, page=page-1) }}">Previous</a>
   {% endif %}
   <span class="small faint">page {{ page }} of {{ pages }}</span>
   {% if page < pages %}
-    <a class="small" href="{{ url_for('jobs', q=query, decision=decision, country=country, senior=senior, agency=agency, sort=sort, days=days, page=page+1) }}">Next</a>
+    <a class="small" href="{{ url_for('jobs', q=query, decision=decision, country=country, senior=senior, agency=agency, sort=sort, days=days, kind=kind, board=board, page=page+1) }}">Next</a>
   {% endif %}
 </div>
 {% endif %}

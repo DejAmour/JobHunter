@@ -121,3 +121,38 @@ def test_workday_relative_dates_sort_with_iso_dates(store, config_path):
 
     titles = ["Recent ISO", "Old Relative", "New Relative"]
     assert order_of(body, titles) == ["Recent ISO", "New Relative", "Old Relative"]
+
+
+def test_the_list_can_show_only_graduate_and_internship_roles(store, config_path):
+    with db.connect(store) as connection:
+        db.upsert_job(connection, url="https://x.test/1", company="A", title="Investment Analyst")
+        db.upsert_job(connection, url="https://x.test/2", company="B", title="2027 Summer Internship")
+        db.upsert_job(connection, url="https://x.test/3", company="C", title="Graduate Programme")
+        db.upsert_job(
+            connection, url="https://x.test/4", company="D", title="2027 Analyst Programme",
+            source="trackr",
+        )
+
+    client = web.create_app(store, config_path).test_client()
+
+    early = client.get("/jobs?kind=early&days=all").get_data(as_text=True)
+    assert "Summer Internship" in early and "Graduate Programme" in early
+    assert "2027 Analyst Programme" in early  # Trackr is a programmes board
+    assert "Investment Analyst" not in early
+
+    internships = client.get("/jobs?kind=internship&days=all").get_data(as_text=True)
+    assert "Summer Internship" in internships
+    assert "Graduate Programme" not in internships
+
+
+def test_the_list_can_be_narrowed_to_one_board(store, config_path):
+    with db.connect(store) as connection:
+        db.upsert_job(connection, url="https://x.test/1", company="A", title="From Trackr", source="trackr")
+        db.upsert_job(connection, url="https://x.test/2", company="B", title="From Workday", source="workday:M&G")
+
+    body = web.create_app(store, config_path).test_client().get("/jobs?board=workday&days=all").get_data(as_text=True)
+
+    assert "From Workday" in body
+    assert "From Trackr" not in body
+    # Every board in the store is offered in the dropdown.
+    assert 'value="trackr"' in body

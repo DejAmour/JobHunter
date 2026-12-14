@@ -276,6 +276,8 @@ def create_app(store: Path, config_path: Path) -> Flask:
         senior = request.args.get("senior", "")
         agency = request.args.get("agency", "")
         sort = request.args.get("sort", "")
+        kind = request.args.get("kind", "")
+        board = request.args.get("board", "")
         days = request.args.get("days", "14")
         if days not in ("7", "14", "30", "all"):
             days = "14"
@@ -299,6 +301,26 @@ def create_app(store: Path, config_path: Path) -> Flask:
             params += [f"%{query}%", f"%{query}%"]
         if senior == "hide":
             where += " AND seniority = ''"
+        if kind == "early":
+            # Graduate schemes, internships, placements, spring weeks. Trackr
+            # is a programmes tracker, so everything from it counts even when
+            # the programme is called "2027 Analyst Programme".
+            where += (
+                " AND (lower(title) LIKE '%intern%' OR lower(title) LIKE '%graduate%'"
+                " OR lower(title) LIKE '%placement%' OR lower(title) LIKE '%spring week%'"
+                " OR lower(title) LIKE '%summer analyst%' OR lower(title) LIKE '%trainee%'"
+                " OR source LIKE 'trackr%')"
+            )
+        elif kind == "internship":
+            where += (
+                " AND (lower(title) LIKE '%intern%' OR lower(title) LIKE '%placement%'"
+                " OR lower(title) LIKE '%spring week%' OR lower(title) LIKE '%summer analyst%')"
+            )
+        elif kind == "graduate":
+            where += " AND (lower(title) LIKE '%graduate%' OR source LIKE 'trackr%')"
+        if board:
+            where += " AND source LIKE ?"
+            params.append(f"{board}%")
         if agency == "hide":
             # Filtered in Python because the agency rule is a word list, not a column.
             pass
@@ -338,6 +360,13 @@ def create_app(store: Path, config_path: Path) -> Flask:
                 [*params, per_page, (page - 1) * per_page],
             ).fetchall()
             applied = {row["job_id"] for row in connection.execute("SELECT job_id FROM applications")}
+            boards = [
+                row["family"]
+                for row in connection.execute(
+                    "SELECT DISTINCT substr(source, 1, instr(source || ':', ':') - 1) family"
+                    " FROM jobs ORDER BY family"
+                )
+            ]
 
         if agency == "hide":
             rows = [row for row in rows if not is_agency(row["company"])]
@@ -351,6 +380,7 @@ def create_app(store: Path, config_path: Path) -> Flask:
             senior=senior, agency=agency, applied=applied, page=page, pages=pages, total=total,
             first=(page - 1) * per_page + 1, last=min(page * per_page, total),
             is_agency=is_agency, sort=sort, discovery=discovery, days=days,
+            kind=kind, board=board, boards=boards,
         )
 
     @app.get("/jobs/<int:job_id>")
