@@ -242,6 +242,9 @@ class Login:
     password: str = ""
     create: bool = False
     on_code: object | None = None
+    #: called with the generated password once an account has been created, so
+    #: the caller can store it. The password never enters a FillReport.
+    on_created: object | None = None
 
 
 class Ats:
@@ -937,6 +940,7 @@ class Workday(Ats):
         password = login.password if login else ""
         create_account = login.create if login else False
         on_code = login.on_code if login else None
+        on_created = login.on_created if login else None
 
         # From a job posting: accept cookies, Apply, Apply Manually, then step 1.
         # A page that is already a form returns immediately.
@@ -948,6 +952,32 @@ class Workday(Ats):
             report.steps.append(step or "unknown")
 
             if step in ("sign-in", "create-account"):
+                # Make the account when there is none and the page offers the
+                # form: a generated password, a code read from the inbox, and
+                # the password handed to the caller to store.
+                if step == "create-account" and create_account and not password and email:
+                    from . import accounts as accounts_module
+
+                    generated = accounts_module.generate_password()
+                    status = self.sign_in(
+                        page, email=email, password=generated, create=True, on_code=on_code
+                    )
+                    report.sign_in = status
+                    if status == "created":
+                        if callable(on_created):
+                            try:
+                                on_created(generated)
+                            except Exception:  # noqa: BLE001
+                                pass
+                        page.wait_for_timeout(2500)
+                        continue
+                    report.error = (
+                        "verification code needed: finish the account by hand in the open "
+                        "browser, or run `jobhunter mail setup` so the code can be read"
+                        if status == "code-needed"
+                        else f"could not create the account: {status}"
+                    )
+                    return report
                 if not email:
                     report.error = (
                         "sign-in required: register this employer once with "
@@ -964,7 +994,7 @@ class Workday(Ats):
                     page,
                     email=email,
                     password=password,
-                    create=create_account,
+                    create=create_account and step == "create-account",
                     on_code=on_code,
                 )
                 report.sign_in = status
@@ -2586,6 +2616,7 @@ def run(
     home: Path | None = None,
     create_account: bool = False,
     on_code=None,
+    on_created=None,
     mail_config: dict | None = None,
 ) -> FillReport:
     """Open a form, fill it, screenshot it, and optionally submit.
@@ -2690,6 +2721,10 @@ def run(
 
         email = account.email
         password = accounts_module.password(account)
+    elif mail_config is not None:
+        # No stored login: creating one still needs the address the
+        # verification mail goes to, and that is the inbox's own address.
+        email = str(((mail_config.get("profile") or {}).get("email")) or "")
 
     state_path = None
     if home is not None:
@@ -2742,6 +2777,7 @@ def run(
                 password=password,
                 create=create_account,
                 on_code=on_code,
+                on_created=on_created,
             )
             # One call. No `if kind == "workday"`: a wizard overrides fill, a
             # single-page form implements fill_form, and run() never needs to

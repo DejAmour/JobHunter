@@ -858,7 +858,17 @@ def _fill_worker(run: Run, store: Path, config: dict, root: Path, **options) -> 
 
         home = store.parent
         account = accounts_module.for_url(home, url)
-        create_account = bool(account) and not accounts_module.session_path(home, account).is_file()
+        # With no remembered login, the run may still MAKE the account: it has
+        # the email, it can generate a password, and it can read the code from
+        # the inbox. That is the "fully auto" path the owner asked for.
+        create_account = (
+            True if account is None else not accounts_module.session_path(home, account).is_file()
+        )
+
+        created: dict[str, str] = {}
+
+        def remember_created(password: str) -> None:
+            created["password"] = password
 
         on_code = None
         if mailbox.available(config):
@@ -907,8 +917,21 @@ def _fill_worker(run: Run, store: Path, config: dict, root: Path, **options) -> 
             home=home,
             create_account=create_account,
             on_code=on_code,
+            on_created=remember_created,
             mail_config=config,
         )
+
+        if created.get("password"):
+            tenant = accounts_module.tenant_from_url(url)
+            accounts_module.add(
+                home,
+                pack.job["company"],
+                values.email,
+                ats="workday",
+                password=created["password"],
+                tenant=tenant,
+            )
+            run.notes = [*run.notes, f"created and remembered the login for {pack.job['company']}"]
 
         _absorb(run, report)
         run.outcome = _named_outcome(report)
@@ -970,11 +993,65 @@ def _page_state(page) -> dict | None:
         return None
 
 
+def _typed_password(page) -> str:
+    """What is in the visible password field right now, or ''.
+
+    Only ever used while a run is held for a human sign-in, and handed straight
+    to the credential store - never to the run record, the trace or a message.
+    """
+    try:
+        return page.evaluate(
+            """
+            () => {
+              const fields = Array.from(document.querySelectorAll('input[type=password]'))
+                .filter((el) => el.offsetParent !== null);
+              return fields.length ? (fields[0].value || '') : '';
+            }
+            """
+        ) or ""
+    except Exception:  # noqa: BLE001
+        return ""
+
+
+def _remember_login(store: Path, run: Run, tenant: str, password: str) -> str:
+    """Store the login the human just made, keyed by the employer's tenant."""
+    from . import accounts as accounts_module
+
+    config_path = store.parent / "config.toml"
+    email = ""
+    try:
+        import tomllib
+
+        with config_path.open("rb") as handle:
+            config = tomllib.load(handle)
+        email = str((config.get("profile") or {}).get("email", ""))
+    except Exception:  # noqa: BLE001 - a missing email is not fatal
+        email = ""
+    with db.connect(store) as connection:
+        row = connection.execute(
+            "SELECT company FROM jobs WHERE id = ?", (run.job_id,)
+        ).fetchone()
+    firm = (row["company"] if row else "") or tenant.split(".")[0]
+    account = accounts_module.find(store.parent, firm, ats="workday")
+    if account is not None and password and accounts_module.has_password(account):
+        return firm  # already remembered; never overwrite a working password
+    accounts_module.add(
+        store.parent,
+        firm,
+        email or (account.email if account else ""),
+        ats="workday",
+        password=password or None,
+        tenant=tenant,
+    )
+    return firm
+
+
 def _hold(
     run: Run,
     store: Path | None = None,
     page=None,
     resume_on_change: bool = False,
+    config: dict | None = None,
 ) -> bool:
     """Keep the browser open until the dashboard says the human is finished.
 
@@ -982,19 +1059,32 @@ def _hold(
     sign-in wall), signing in changes the page, and the filler is run again on
     what is now showing. Without it, only the Done button ends the wait, because
     a page that changes after a submit must not be filled a second time.
+
+    While waiting at a sign-in, the password the human types is kept in memory
+    and, once the page moves on, stored in the credential store (they asked for
+    that; it is never written anywhere else).
     """
     run.status = "waiting"
     run.message = "browser open: finish and submit the application there, then press Done here"
     save_run(store, run)
 
     start = _page_state(page) if (page is not None and resume_on_change) else None
+    typed = ""
     deadline = time.time() + HOLD_SECONDS
     while time.time() < deadline:
-        if run.release.wait(2):
+        if run.release.wait(0.5):
             break
-        if start is not None:
+        if page is not None and start is not None:
+            typed = _typed_password(page) or typed
             now = _page_state(page)
             if now is not None and now != start:
+                if typed and store is not None:
+                    from . import accounts as accounts_module
+
+                    tenant = accounts_module.tenant_from_url(now.get("url", ""))
+                    if tenant:
+                        firm = _remember_login(store, run, tenant, typed)
+                        run.notes = [*run.notes, f"remembered the login for {firm}"]
                 run.message = "the page moved; continuing to fill"
                 save_run(store, run)
                 run.status = "running"

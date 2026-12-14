@@ -946,27 +946,13 @@ def create_app(store: Path, config_path: Path) -> Flask:
         )
 
     @app.post("/employers")
-    def add_employer():
+    @app.post("/employers/<path:firm>/forget")
+    def forget_employer(firm: str):
+        """Drop a remembered login: the registry row, the password and the session."""
         if request.form.get("csrf") != _CSRF:
             abort(400)
-        firm = request.form.get("firm", "").strip()
-        if not firm:
-            abort(400)
-        ats = request.form.get("ats", "workday").strip() or "workday"
-        tenant = request.form.get("tenant", "").strip()
-        careers = request.form.get("url", "").strip()
-        if not tenant and careers:
-            tenant = accounts.tenant_from_url(careers)
-        password = request.form.get("password", "")
-        if not password:
-            password = accounts.generate_password()
-        email = (
-            config.get("profile", {}).get("email", "")
-            or config.get("answers", {}).get("email", "")
-        )
-        accounts.add(store.parent, firm, email, ats=ats, password=password, tenant=tenant)
-        # Nothing about the password is echoed back, not even its length.
-        return redirect(url_for("employers", added=firm))
+        accounts.remove(store.parent, firm)
+        return redirect(url_for("employers"))
 
     return app
 

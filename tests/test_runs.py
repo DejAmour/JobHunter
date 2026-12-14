@@ -324,3 +324,98 @@ def test_a_sign_in_wall_is_held_then_resumed_and_filled_again(tmp_path, monkeypa
     assert published and "sign-in" in published[0]
     assert calls == ["fill", "fill"]
     assert report.filled == ["email"]
+
+
+def test_a_manual_sign_in_is_remembered(monkeypatch, tmp_path):
+    """The password typed into the held browser is stored, and never reported.
+
+    The owner asked for this explicitly: remember the login so the next run at
+    that employer is unattended. It goes to the credential store only.
+    """
+    from jobhunter import accounts
+
+    home = tmp_path / "home"
+    home.mkdir()
+    store = home / "jobs.db"
+    db.init(store)
+    (home / "config.toml").write_text('[profile]\nemail = "me@example.test"\n', encoding="utf-8")
+    with db.connect(store) as connection:
+        job_id = db.upsert_job(
+            connection,
+            url="https://acme.wd3.myworkdayjobs.com/en-US/site/job/1",
+            company="Acme",
+            title="Analyst",
+        )
+
+    secret = "Sup3r-secret!x9"
+
+    class Page:
+        reads = 0
+
+        def evaluate(self, script):
+            if "fields[0].value" in script:
+                return secret
+            Page.reads += 1
+            joined = Page.reads > 1  # the page moved after the first look
+            return {
+                "url": "https://acme.wd3.myworkdayjobs.com/en-US/site/apply" if joined else "https://acme.wd3.myworkdayjobs.com/en-US/site/sign-in",
+                "passwords": 0 if joined else 1,
+                "fields": 9 if joined else 2,
+            }
+
+    class Release:
+        def wait(self, seconds):
+            return False
+
+    run = runs.Run(id="run-capture", job_id=job_id, status="running")
+    run.release = Release()
+
+    resumed = runs._hold(run, store, Page(), resume_on_change=True)
+
+    assert resumed is True
+    saved = accounts.find(home, "Acme", ats="workday")
+    assert saved is not None
+    assert saved.tenant == "acme.wd3"
+    assert accounts.password(saved) == secret
+    # The secret is in the store and nowhere a page or trace could read it.
+    assert secret not in json.dumps(run.as_dict(), default=str)
+    assert all(secret not in note for note in run.notes)
+
+    accounts.remove(home, "Acme")
+
+
+def test_a_new_account_is_created_with_a_generated_password(monkeypatch):
+    calls = {}
+
+    def fake_sign_in(self, page, *, email, password, create=False, on_code=None, wait_ms=2500):
+        calls.update(email=email, password=password, create=create)
+        return "created"
+
+    monkeypatch.setattr(fill.Workday, "sign_in", fake_sign_in)
+    monkeypatch.setattr(fill.Workday, "prepare", lambda self, page, **kwargs: "")
+    steps = ["create-account", "review"]
+    monkeypatch.setattr(
+        fill.Workday, "_settle", lambda self, page, **kwargs: steps.pop(0) if steps else "review"
+    )
+
+    class FakePage:
+        url = "https://acme.wd3.myworkdayjobs.com/en-US/site/apply"
+
+        def wait_for_timeout(self, milliseconds):
+            pass
+
+    created: list[str] = []
+    report = fill.Workday().fill(
+        FakePage(),
+        fill.Values(org="Acme", email=""),
+        None,
+        login=fill.Login(email="me@example.test", create=True, on_created=created.append),
+    )
+
+    assert report.sign_in == "created"
+    assert calls["create"] is True
+    assert calls["email"] == "me@example.test"
+    assert len(created) == 1 and len(created[0]) >= 12
+    assert calls["password"] == created[0]
+    # The password is handed over, never put into the report.
+    assert created[0] not in json.dumps(report.__dict__, default=str)

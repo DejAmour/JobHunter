@@ -2,81 +2,56 @@
 {% block title %}Employers | Jobhunter{% endblock %}
 {% block body %}
 
-<h1>Employer accounts</h1>
+<h1>Remembered logins</h1>
 <p class="sub">
-  One entry per employer: the email on file, the password in Windows Credential
-  Manager, and the saved session if there is one. A fill at a registered
-  employer signs in with these instead of stopping at the wall.
+  Every employer the tool has signed in to, with the email on file, whether the
+  password is in Windows Credential Manager, and whether a browser session is
+  saved. These rows are written automatically when a run signs in; there is
+  nothing to add by hand.
 </p>
 
 {% if added %}
 <div class="panel" style="border-left: 3px solid var(--accent); margin-bottom: 22px">
-  Saved <strong>{{ added }}</strong>. The password is in the credential store, not
-  on this page and not in a file. The next run at this employer will use it.
+  Remembered <strong>{{ added }}</strong>.
 </div>
 {% endif %}
 
-<div class="grid2">
-  <div>
-    <h2>Registered</h2>
-    {% if employers %}
-    <table>
-      <thead>
-        <tr><th>Employer</th><th>Board</th><th>Tenant</th><th>Password</th><th>Session</th></tr>
-      </thead>
-      <tbody>
-      {% for row in employers %}
-        <tr>
-          <td>
-            {{ row['firm'] }}
-            <div class="small faint">{{ row['email'] }}</div>
-          </td>
-          <td class="small">{{ row['ats'] }}</td>
-          <td class="small muted">{{ row['tenant'] or '—' }}</td>
-          <td><span class="pill {{ 'apply' if row['has_password'] else 'ask' }}">{{ 'stored' if row['has_password'] else 'missing' }}</span></td>
-          <td><span class="pill {{ 'apply' if row['has_session'] else 'stage' }}">{{ 'saved' if row['has_session'] else 'none' }}</span></td>
-        </tr>
-      {% endfor %}
-      </tbody>
-    </table>
-    {% else %}
-    <div class="panel empty">No employer accounts yet. Add the first one on the right.</div>
-    {% endif %}
-  </div>
-
-  <div>
-    <h2>Add one</h2>
-    <form class="panel" method="post" action="{{ url_for('add_employer') }}">
-      <input type="hidden" name="csrf" value="{{ csrf }}">
-      <div class="row" style="flex-direction: column; align-items: stretch; gap: 10px">
-        <input name="firm" placeholder="Employer name, e.g. S&amp;P Global" required>
-        <select name="ats">
-          <option value="workday">workday</option>
-          <option value="greenhouse">greenhouse</option>
-          <option value="lever">lever</option>
-          <option value="workable">workable</option>
-          <option value="ashby">ashby</option>
-          <option value="smartrecruiters">smartrecruiters</option>
-          <option value="oracle">oracle hcm</option>
-        </select>
-        <input name="tenant" placeholder="tenant, e.g. spgi.wd5 (optional)">
-        <input name="url" placeholder="or paste a careers URL (optional)">
-        <input name="password" type="password" autocomplete="new-password"
-               placeholder="password (leave blank to generate one)">
-        <button type="submit">Save the account</button>
-      </div>
-    </form>
-    <div class="small muted" style="margin-top: 12px">
-      You still create the account at the employer's own site the first time;
-      this stores the credentials so the tool can sign in afterwards. The
-      password is written straight to the OS store and never rendered back.
-      To get a copy into your own password manager, run
-      <code>jobhunter account export</code> in a terminal.
-    </div>
-    <div class="small muted" style="margin-top: 8px">
-      Applications go to <strong>{{ email or 'the email in config' }}</strong>.
-    </div>
-  </div>
+{% if employers %}
+<table>
+  <thead>
+    <tr><th>Employer</th><th>Board</th><th>Tenant</th><th>Password</th><th>Session</th><th></th></tr>
+  </thead>
+  <tbody>
+  {% for row in employers %}
+    <tr>
+      <td>
+        {{ row['firm'] }}
+        <div class="small faint">{{ row['email'] }}</div>
+      </td>
+      <td class="small">{{ row['ats'] }}</td>
+      <td class="small muted">{{ row['tenant'] or '—' }}</td>
+      <td><span class="pill {{ 'apply' if row['has_password'] else 'ask' }}">{{ 'stored' if row['has_password'] else 'missing' }}</span></td>
+      <td><span class="pill {{ 'apply' if row['has_session'] else 'stage' }}">{{ 'saved' if row['has_session'] else 'none' }}</span></td>
+      <td>
+        <form class="inline" method="post" action="{{ url_for('forget_employer', firm=row['firm']) }}">
+          <input type="hidden" name="csrf" value="{{ csrf }}">
+          <button type="submit" class="ghost small">Forget</button>
+        </form>
+      </td>
+    </tr>
+  {% endfor %}
+  </tbody>
+</table>
+<div class="small muted" style="margin-top: 12px">
+  Applications go to <strong>{{ email or 'the email in config' }}</strong>. To copy a
+  stored password into your own password manager, run
+  <code>jobhunter account export</code> in a terminal.
 </div>
+{% else %}
+  <div class="panel empty">
+    Nothing remembered yet. The next run that signs in to an employer will add
+    a row here by itself.
+  </div>
+{% endif %}
 
 {% endblock %}
