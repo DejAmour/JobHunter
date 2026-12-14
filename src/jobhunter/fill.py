@@ -1076,6 +1076,10 @@ class Workday(Ats):
     @staticmethod
     def _clean_label(text: str) -> str:
         cleaned = " ".join((text or "").split())
+        # A label made only of a tag name ("SPAN") is an extraction miss, not a
+        # question; keeping it put "SPAN" in a failure message.
+        if cleaned.upper() in {"SPAN", "DIV", "BUTTON", "INPUT", "LABEL", "LI", "P"}:
+            return ""
         for suffix in (" Required", " Select One", " Select One Required"):
             while cleaned.lower().endswith(suffix.strip().lower()):
                 cleaned = cleaned[: -len(suffix.strip())].strip()
@@ -1467,6 +1471,22 @@ class Workday(Ats):
             except Exception:  # noqa: BLE001
                 report.empty_answers.append("a dropdown that would not open")
 
+        for container in self._multiselects(page):
+            try:
+                label = self._multiselect_label(container)
+                answer = questions.answer_for(label, ctx)
+                if answer is None or not answer.value:
+                    report.empty_answers.append(label or "a multiselect")
+                    continue
+                if self._multiselect(
+                    page, container, label, answer.value, tenant=tenant
+                ):
+                    report.filled.append(label)
+                else:
+                    report.empty_answers.append(f"{label} (no option for {answer.value!r})")
+            except Exception:  # noqa: BLE001
+                report.empty_answers.append("a multiselect that would not open")
+
         try:
             names = page.evaluate(
                 """
@@ -1490,6 +1510,74 @@ class Workday(Ats):
                 report.empty_answers.append(f"{question} (no option for {answer.value!r})")
                 continue
             report.filled.append(question)
+
+    @staticmethod
+    def _multiselects(page):
+        """The visible Workday multiselects that have nothing chosen yet."""
+        found = []
+        for container in page.query_selector_all("[data-automation-id='multiSelectContainer']"):
+            try:
+                if not container.is_visible():
+                    continue
+                chosen = container.query_selector("[data-automation-id='promptSelectionLabel']")
+                if chosen is not None and (chosen.inner_text() or "").strip():
+                    continue
+                found.append(container)
+            except Exception:  # noqa: BLE001
+                continue
+        return found
+
+    @staticmethod
+    def _multiselect_label(container) -> str:
+        try:
+            return container.evaluate(
+                """
+                (el) => {
+                  const clean = (s) => (s || "").replace(/\\s+/g, " ").trim();
+                  const input = el.querySelector("input");
+                  if (input && input.labels && input.labels.length) return clean(input.labels[0].innerText);
+                  const field = el.closest("[data-automation-id^='formField-']");
+                  if (field) {
+                    const label = field.querySelector("label");
+                    if (label) return clean(label.innerText);
+                  }
+                  return "";
+                }
+                """
+            ) or ""
+        except Exception:  # noqa: BLE001
+            return ""
+
+    def _multiselect(
+        self, page, container, question: str, answer: str, *, tenant: str = ""
+    ) -> bool:
+        """Type the answer into a multiselect and click the option it offers.
+
+        The resolver only returns a string the popup actually offered, so a
+        miss is a reported miss and never a typed invention.
+        """
+        from . import choices
+
+        input_element = container.query_selector("input")
+        if input_element is None:
+            return False
+        _click(page, input_element)
+        input_element.type(answer, delay=20)
+        page.wait_for_timeout(800)
+        options = self._all_option_texts(page)
+        picked = choices.choose(question, options, answer, tenant=tenant) if options else None
+        if picked is None:
+            try:
+                input_element.fill("")
+            except Exception:  # noqa: BLE001
+                pass
+            return False
+        option = self._option_by_text(page, picked)
+        if option is None:
+            return False
+        _click(page, option)
+        page.wait_for_timeout(500)
+        return True
 
     def _fields(self, page, data, report):
         for key, selector in self.FIELDS.items():
@@ -2604,11 +2692,21 @@ def run(
         password = accounts_module.password(account)
 
     state_path = None
-    if account is not None and home is not None:
+    if home is not None:
         from . import accounts as accounts_module
 
-        state_path = accounts_module.session_path(home, account)
-        state_path.parent.mkdir(parents=True, exist_ok=True)
+        if account is not None:
+            state_path = accounts_module.session_path(home, account)
+        else:
+            # A sign-in the human did by hand is still worth keeping: keyed by
+            # tenant, the next run at the same employer loads these cookies and
+            # never sees the account wall again - even before an account row
+            # exists. Without this, closing the held browser threw it away.
+            tenant = accounts_module.tenant_from_url(url)
+            if tenant:
+                state_path = home / "sessions" / f"workday-{tenant}.json"
+        if state_path is not None:
+            state_path.parent.mkdir(parents=True, exist_ok=True)
 
     # Every run leaves a trace: requests with secrets masked, console messages,
     # the DOM, a screenshot and a summary. A screenshot alone cannot tell you

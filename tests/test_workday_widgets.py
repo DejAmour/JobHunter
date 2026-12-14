@@ -217,3 +217,23 @@ def test_a_how_did_you_hear_question_takes_a_close_option(widgets):
     fill.Workday()._extras(widgets, ctx(how_did_you_hear="Employee referral"), report)
     assert widgets.inner_text("#source--source") == "Company Website"
     assert any("preference" in note for note in report.notes)
+
+
+def test_a_workday_multiselect_is_found_and_its_question_read(page):
+    """The dropdown questions are multiselects now, not listbox buttons.
+
+    Recorded from Vanguard's my-information page; a multiselect is a search
+    input inside data-automation-id=multiSelectContainer, with the question in
+    the label the input points at.
+    """
+    from pathlib import Path
+
+    fixture = (
+        Path(__file__).resolve().parent
+        / "fixtures" / "recorded" / "workday-vanguard" / "how-did-you-hear.html"
+    )
+    page.goto(fixture.as_uri(), wait_until="domcontentloaded")
+
+    containers = fill.Workday._multiselects(page)
+    assert len(containers) == 1
+    assert fill.Workday._multiselect_label(containers[0]).startswith("How Did You Hear About Us?")

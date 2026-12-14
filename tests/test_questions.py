@@ -215,3 +215,15 @@ def test_an_explicit_start_date_wins_over_the_default():
     )
     assert answer is not None
     assert answer.value == "2027-02-01"
+
+
+def test_vanguards_previous_worker_wording_is_recognised():
+    """'Do you currently work, or have you ever worked for or with Vanguard...'"""
+    label = (
+        "Do you currently work, or have you ever worked for or with Vanguard in any of the "
+        "following ways: - as a Crew Member - through a Staffing Agency - through any other "
+        "type of third party vendor"
+    )
+    answer = questions.answer_for(label, ctx(answers={"previous_worker": "No"}))
+    assert answer is not None
+    assert answer.value == "No"

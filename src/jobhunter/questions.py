@@ -353,7 +353,8 @@ RULES: tuple[tuple[re.Pattern[str], object], ...] = (
         re.compile(
             r"previous\s*worker|former\s*worker|previously\s+worked|"
             r"previously\s+(?:been\s+)?employed|employed by (?:us|this|the company)|"
-            r"worked (?:for|at) (?:us|this|the company)|"
+            r"worked (?:for|at|with) (?:us|this|the company)|"
+            r"ever\s+worked\s+(?:for|at|with)|(?:currently\s+work|worked)\s*,\s*or\s+have\s+you\s+ever|"
             r"current or former employee",
             re.I,
         ),

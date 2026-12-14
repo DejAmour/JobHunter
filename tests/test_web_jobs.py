@@ -156,3 +156,31 @@ def test_the_list_can_be_narrowed_to_one_board(store, config_path):
     assert "From Trackr" not in body
     # Every board in the store is offered in the dropdown.
     assert 'value="trackr"' in body
+
+
+def test_the_dashboard_reads_the_fact_sheet_too(tmp_path):
+    """Address, salary and start date live in facts.toml, not config.toml.
+
+    The terminal merges the fact sheet at startup; the dashboard did not, so a
+    fill started from a button had no address to write into the form.
+    """
+    from jobhunter import facts
+
+    home = tmp_path / "home"
+    home.mkdir()
+    store = home / "jobs.db"
+    db.init(store)
+    config_path = home / "config.toml"
+    config_path.write_text('[profile]\nname = "Jed Dahlke"\ncv = ""\n[answers]\nphone = "1"\n', encoding="utf-8")
+    facts.save(
+        home,
+        {"answers": {"address": "27 Shareford Way", "city": "Exeter", "postcode": "EX5 7EZ"}},
+    )
+
+    app = web.create_app(store, config_path)
+
+    answers = app.config["JOBHUNTER_CONFIG"]["answers"]
+    assert answers["address"] == "27 Shareford Way"
+    assert answers["city"] == "Exeter"
+    # config.toml's own answers survive the merge.
+    assert answers["phone"] == "1"

@@ -115,9 +115,18 @@ def create_app(store: Path, config_path: Path) -> Flask:
     app = Flask(__name__)
     db.init(store)
     runs.recover_orphaned(store)
-    config = _load_config(config_path)
+    # The fact sheet holds address, salary and start date; the terminal merges
+    # it at startup, and the dashboard must too or every fill started from a
+    # button is missing those answers.
+    from . import facts
+
+    config = facts.merge(_load_config(config_path), store.parent)
     cvs = list(config.get("search", {}).get("cv_variants", []) or [])
     home = store.parent
+
+    # Exposed for tests: the resolved config is the one every route uses, and
+    # proving that facts.toml reached it is otherwise impossible from outside.
+    app.config["JOBHUNTER_CONFIG"] = config
 
     def _cutoff_date(days_param: str) -> str:
         """ISO date cutoff for freshness filters ('14', '7', '30', or 'all')."""
