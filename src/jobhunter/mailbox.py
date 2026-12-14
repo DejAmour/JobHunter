@@ -211,6 +211,129 @@ def latest_link(
     return _newest(config, cutoff, hints, extract, wait_seconds, interval)
 
 
+@dataclass
+class Alert:
+    """One job out of a job-alert email."""
+
+    title: str
+    company: str
+    location: str
+    url: str
+    subject: str = ""
+    sender: str = ""
+
+
+#: Lines in an alert email that are never a job: the footer, the settings link.
+_NOT_A_JOB = re.compile(
+    r"unsubscribe|manage (?:your )?(?:alerts|preferences|settings)|view (?:all|more) jobs|"
+    r"privacy|terms|copyright|you are receiving|update your (?:profile|preferences)|"
+    r"see all jobs|email settings",
+    re.I,
+)
+
+#: "Investment Analyst - Acme Capital - London" / "Investment Analyst at Acme".
+_JOB_LINE = re.compile(r"^(?P<title>[^-|–]{4,90}?)\s*(?:[-–|]|\bat\b)\s*(?P<rest>.{2,90})$")
+
+#: A job link carries a posting id; a tracking or unsubscribe link does not.
+_JOB_LINK = re.compile(
+    r"linkedin\.com/(?:comm/)?jobs/view/|indeed\.(?:com|co\.uk)/rc/clk|"
+    r"/jobs/view/|jk=[0-9a-z]{6,}|/job/\d{5,}",
+    re.I,
+)
+
+
+def extract_alert(subject: str, text: str) -> list[Alert]:
+    """Jobs named in a job-alert email, in the order they appear.
+
+    LinkedIn and Indeed both write "Title at Company" followed by a link, or
+    "Title - Company - Location" on its own line followed by "View job: url".
+    Only lines with a job-looking link are kept, so the alert's own footer
+    (unsubscribe, settings) cannot become a posting.
+    """
+    alerts: list[Alert] = []
+    pending: tuple[str, str, str] | None = None
+    for raw in (text or "").splitlines():
+        line = " ".join(raw.split())
+        if not line:
+            continue
+        link = LINK.search(line)
+        if link:
+            url = link.group(0).rstrip(".,")
+            if not _JOB_LINK.search(url) or _NOT_A_JOB.search(line):
+                continue
+            if pending is None:
+                # "View job: url" with nothing before it: take the nearest
+                # preceding line that looks like a title.
+                continue
+            title, company, location = pending
+            alerts.append(
+                Alert(title=title, company=company, location=location, url=url,
+                      subject=subject)
+            )
+            pending = None
+            continue
+        if _NOT_A_JOB.search(line):
+            continue
+        match = _JOB_LINE.match(line)
+        if match:
+            rest = [part.strip() for part in re.split(r"\s*[-–|]\s*", match.group("rest")) if part.strip()]
+            company = rest[0] if rest else ""
+            location = ", ".join(rest[1:]) if len(rest) > 1 else ""
+            if company.lower().startswith("at "):
+                company = company[3:]
+            pending = (match.group("title").strip(), company, location)
+    return alerts
+
+
+def alert_postings(
+    config: dict,
+    *,
+    hints: tuple[str, ...] = ("linkedin", "indeed"),
+    since_days: int = 7,
+) -> list[tuple[str, str, str, str, str]]:
+    """Jobs from job-alert emails in the inbox, newest first.
+
+    Returns ``(company, title, location, url, source)`` tuples ready for the
+    discovery filters. Read-only: messages are fetched with BODY.PEEK and the
+    mailbox is never modified.
+    """
+    if not available(config):
+        return []
+    cutoff = (datetime.now() - timedelta(days=since_days)).strftime("%d-%b-%Y")
+    found: list[tuple[str, str, str, str, str]] = []
+    try:
+        connection = connect(config)
+    except (imaplib.IMAP4.error, OSError):
+        return []
+    try:
+        connection.select("INBOX", readonly=True)
+        status, data = connection.search(None, f'(SINCE "{cutoff}")')
+        if status != "OK":
+            return []
+        numbers = (data[0] or b"").split()
+        for number in reversed(numbers[-40:]):
+            status, parts = connection.fetch(number, "(BODY.PEEK[])")
+            if status != "OK" or not parts or not isinstance(parts[0], tuple):
+                continue
+            message = email.message_from_bytes(parts[0][1])
+            subject = str(message.get("Subject", ""))
+            sender = str(message.get("From", ""))
+            haystack = f"{subject} {sender}".lower()
+            if not any(hint in haystack for hint in hints):
+                continue
+            if "alert" not in haystack and "job" not in haystack:
+                continue
+            board = "linkedin" if "linkedin" in haystack else "indeed"
+            for alert in extract_alert(subject, _body_text(message, keep_links=True)):
+                found.append((alert.company, alert.title, alert.location, alert.url, f"{board}:alert"))
+    finally:
+        try:
+            connection.logout()
+        except Exception:  # noqa: BLE001
+            pass
+    return found
+
+
 def latest_code(
     config: dict,
     *,

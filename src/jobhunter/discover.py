@@ -323,6 +323,9 @@ def run(
                 aggregated["app_key"] = aggregated.get("app_key") or aggregator.get("adzuna_app_key", "")
             elif aggregated.get("ats") == "reed":
                 aggregated["api_key"] = aggregated.get("api_key") or aggregator.get("reed_api_key", "")
+            elif aggregated.get("ats") == "alerts":
+                # The mailbox is configured in config.toml, not in the firm entry.
+                aggregated["config"] = config
             source = sources.build(aggregated, list(WORKDAY_TERMS))
             postings = source.list()
         except sources.SourceError as error:

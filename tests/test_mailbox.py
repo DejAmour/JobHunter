@@ -71,3 +71,44 @@ def test_an_anchor_href_survives_when_links_are_wanted():
 
 def test_a_mailbox_without_credentials_fetches_no_link():
     assert mailbox.latest_link({}) is None
+
+
+def test_jobs_are_read_out_of_a_linkedin_alert():
+    from email.message import EmailMessage
+
+    from jobhunter import mailbox
+
+    message = EmailMessage()
+    message["Subject"] = "5 new jobs for you: Investment Analyst"
+    message["From"] = "LinkedIn Job Alerts <jobalerts-noreply@linkedin.com>"
+    message.set_content(
+        "Your job alert for Investment Analyst in London.\n"
+        "Investment Analyst - Acme Capital - London\n"
+        "View job: https://www.linkedin.com/comm/jobs/view/4001/?trackingId=abc\n"
+        "Credit Risk Analyst - Beta Bank - London\n"
+        "View job: https://www.linkedin.com/comm/jobs/view/4002/?trackingId=def\n"
+        "Click here to unsubscribe: https://www.linkedin.com/e/v2/unsubscribe?id=1\n"
+    )
+
+    alerts = mailbox.extract_alert(
+        message["Subject"], mailbox._body_text(message, keep_links=True)
+    )
+
+    assert [(a.title, a.company, a.location) for a in alerts] == [
+        ("Investment Analyst", "Acme Capital", "London"),
+        ("Credit Risk Analyst", "Beta Bank", "London"),
+    ]
+    assert alerts[0].url.startswith("https://www.linkedin.com/comm/jobs/view/4001")
+    # The footer is not a job.
+    assert all("unsubscribe" not in a.url for a in alerts)
+
+
+def test_a_title_line_with_no_link_is_not_a_job():
+    from jobhunter import mailbox
+
+    alerts = mailbox.extract_alert(
+        "Alert",
+        "Investment Analyst - Acme Capital - London\n"
+        "Some other paragraph with no link\n",
+    )
+    assert alerts == []

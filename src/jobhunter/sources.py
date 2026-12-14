@@ -393,6 +393,65 @@ class Oracle(Source):
         )
 
 
+class Alerts(Source):
+    """Job-alert emails from LinkedIn and Indeed, read through IMAP.
+
+    The honest way to use a board you are logged into without driving its
+    logged-in pages: you set the alert once on the board, and its email arrives
+    in your own inbox with a title, a company and a link. This reads those and
+    nothing else - BODY.PEEK, read-only, never marks anything read.
+
+    Configure it with ``[[firms]] ats = "alerts"`` plus the mailbox settings in
+    ``config.toml`` (``[mail]``, the same Gmail app password ``jobhunter mail
+    setup`` stores). It needs no slug and no board.
+    """
+
+    name = "alerts"
+
+    def __init__(
+        self,
+        company: str = "",
+        hints: list[str] | None = None,
+        since_days: int = 7,
+        config: dict | None = None,
+        **options: Any,
+    ) -> None:
+        super().__init__(company, **options)
+        self.hints = tuple(hints or ("linkedin", "indeed"))
+        self.since_days = since_days
+        # The mailbox needs the whole config (address, host, credential), so it
+        # is passed in by the runner rather than rebuilt from a firm entry.
+        self.config = config or {}
+
+    def available(self) -> bool:
+        from . import mailbox
+
+        return mailbox.available(self.config)
+
+    def list(self) -> list[Posting]:
+        from . import mailbox
+
+        if not self.available():
+            raise SourceError(
+                "alerts needs the mailbox: run `jobhunter mail setup` first"
+            )
+        out = []
+        for company, title, location, url, source in mailbox.alert_postings(
+            self.config, hints=self.hints, since_days=self.since_days
+        ):
+            out.append(
+                Posting(
+                    company=company,
+                    title=title,
+                    location=location,
+                    url=url,
+                    source=source,
+                    description=f"{title} at {company} ({location}). From a job alert.",
+                )
+            )
+        return out
+
+
 def _solve(challenge: str, bits: int) -> str:
     """A nonce whose sha256("<challenge>:<nonce>") has ``bits`` leading zero bits.
 
@@ -1130,6 +1189,7 @@ KINDS = {
     "workday": Workday,
     "oracle": Oracle,
     "trackr": Trackr,
+    "alerts": Alerts,
     "seek": Seek,
     "smartrecruiters": SmartRecruiters,
     "adzuna": Adzuna,
@@ -1151,4 +1211,6 @@ def build(entry: dict, title_terms: list[str] | None = None) -> Source:
     if kind == "adzuna":
         # firms.toml says "uk" like everything else; Adzuna names its markets gb/au.
         options["country"] = {"uk": "gb"}.get(str(entry.get("country", "")), entry.get("country") or "gb")
+    if kind == "alerts" and "config" not in options:
+        options["config"] = entry.get("config") or {}
     return cls(company=str(entry.get("name", "")), **options)

@@ -427,6 +427,20 @@ host = "jpmc.fa.oraclecloud.com"
 site = "CX_1001"
 country = "uk"
 
+# --- Job-alert emails (LinkedIn, Indeed) ----------------------------------
+#
+# Reads the alerts you already receive. Needs the Gmail app password from
+# `jobhunter mail setup`, so it stays off until that is done; set enabled = true
+# afterwards. Nothing is marked read, and nothing outside the alerts is read.
+
+[[firms]]
+name = "Job alert emails"
+ats = "alerts"
+enabled = false
+hints = ["linkedin", "indeed"]
+since_days = 7
+country = "uk"
+
 # --- Graduate and internship tracker --------------------------------------
 
 [[firms]]
