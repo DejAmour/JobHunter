@@ -10,6 +10,7 @@ Deliberately server-rendered with no build step: the point is that in six months
 
 from __future__ import annotations
 
+import secrets
 import sqlite3
 import tomllib
 from contextlib import contextmanager
@@ -21,6 +22,11 @@ from flask import Flask, abort, jsonify, redirect, render_template, request, sen
 from . import accounts, cv, db, resolve, runs, screening, sessions
 
 _CV_CACHE: dict[tuple, str] = {}
+
+#: One token per process, embedded in each form and checked on POST. Bound to
+#: 127.0.0.1 is not enough on its own: any page you visit can POST to localhost,
+#: and one of these forms stores an employer password.
+_CSRF = secrets.token_urlsafe(24)
 
 
 def _candidate(config: dict) -> screening.Candidate:
@@ -156,6 +162,7 @@ def create_app(store: Path, config_path: Path) -> Flask:
             "open_count": open_apps,
             "total_count": total,
             "last_run": last,
+            "csrf": _CSRF,
         }
 
     # --- overview ---------------------------------------------------------
@@ -821,6 +828,58 @@ def create_app(store: Path, config_path: Path) -> Flask:
                 )
             connection.commit()
         return redirect(url_for("cvs_page"))
+
+    # --- employer accounts ------------------------------------------------
+
+    @app.get("/employers")
+    def employers():
+        """Who has an account, whether the password is stored, whether a session is.
+
+        The page is the write path for the registry that the fillers read: an
+        employer added here is signed in automatically the next time a run at
+        that tenant needs it.
+        """
+        rows = []
+        for account in accounts.load(store.parent):
+            rows.append(
+                {
+                    "firm": account.firm,
+                    "ats": account.ats,
+                    "tenant": account.tenant,
+                    "email": account.email,
+                    "has_password": accounts.has_password(account),
+                    "has_session": accounts.session_path(store.parent, account).is_file(),
+                }
+            )
+        return render_template(
+            "employers.html",
+            employers=rows,
+            email=config.get("profile", {}).get("email", ""),
+            added=request.args.get("added", ""),
+        )
+
+    @app.post("/employers")
+    def add_employer():
+        if request.form.get("csrf") != _CSRF:
+            abort(400)
+        firm = request.form.get("firm", "").strip()
+        if not firm:
+            abort(400)
+        ats = request.form.get("ats", "workday").strip() or "workday"
+        tenant = request.form.get("tenant", "").strip()
+        careers = request.form.get("url", "").strip()
+        if not tenant and careers:
+            tenant = accounts.tenant_from_url(careers)
+        password = request.form.get("password", "")
+        if not password:
+            password = accounts.generate_password()
+        email = (
+            config.get("profile", {}).get("email", "")
+            or config.get("answers", {}).get("email", "")
+        )
+        accounts.add(store.parent, firm, email, ats=ats, password=password, tenant=tenant)
+        # Nothing about the password is echoed back, not even its length.
+        return redirect(url_for("employers", added=firm))
 
     return app
 
