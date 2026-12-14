@@ -19,7 +19,7 @@ from pathlib import Path
 
 from flask import Flask, abort, jsonify, redirect, render_template, request, send_file, url_for
 
-from . import accounts, cv, db, resolve, runs, screening, sessions
+from . import accounts, credentials, cv, db, resolve, runs, screening, sessions
 
 _CV_CACHE: dict[tuple, str] = {}
 
@@ -96,6 +96,19 @@ def _load_config(path: Path) -> dict:
         return {}
     with path.open("rb") as handle:
         return tomllib.load(handle)
+
+
+def _alerts_enabled(firms_path: Path) -> bool:
+    """Whether the job-alert source is switched on in firms.toml."""
+    try:
+        with firms_path.open("rb") as handle:
+            firms = tomllib.load(handle).get("firms", [])
+    except (OSError, tomllib.TOMLDecodeError):
+        return False
+    return any(
+        firm.get("ats") == "alerts" and firm.get("enabled", True) is not False
+        for firm in firms
+    )
 
 
 def create_app(store: Path, config_path: Path) -> Flask:
@@ -858,6 +871,41 @@ def create_app(store: Path, config_path: Path) -> Flask:
                 )
             connection.commit()
         return redirect(url_for("cvs_page"))
+
+    # --- mail -------------------------------------------------------------
+
+    @app.get("/mail")
+    def mail_settings():
+        from . import mailbox
+
+        secret = credentials.load(mailbox.SCOPE, mailbox.SLUG)
+        check = request.args.get("check", "")
+        return render_template(
+            "mail.html",
+            address=mailbox.address(config),
+            host=mailbox.host(config),
+            stored=secret is not None,
+            check=check,
+            alerts_enabled=_alerts_enabled(Path(__file__).resolve().parents[2] / "firms.toml"),
+        )
+
+    @app.post("/mail")
+    def save_mail():
+        from . import mailbox
+
+        if request.form.get("csrf") != _CSRF:
+            abort(400)
+        address = request.form.get("address", "").strip() or mailbox.address(config)
+        app_password = request.form.get("app_password", "").strip()
+        if not app_password:
+            return redirect(url_for("mail_settings"))
+        problem = mailbox.verify(config, mail_address=address, app_password=app_password)
+        if problem:
+            # A wrong app password is not stored: it would only make the next
+            # sign-in attempt fail more confusingly than this message.
+            return redirect(url_for("mail_settings", check=f"not saved: {problem}"[:300]))
+        mailbox.store_password(address, app_password)
+        return redirect(url_for("mail_settings", check="saved and verified"))
 
     # --- employer accounts ------------------------------------------------
 

@@ -1,0 +1,55 @@
+{% extends "base.html" %}
+{% block title %}Mail | Jobhunter{% endblock %}
+{% block body %}
+
+<h1>Mailbox</h1>
+<p class="sub">
+  Used to read verification codes, reset links, and your LinkedIn/Indeed job-alert
+  emails. The app password goes straight to Windows Credential Manager and is
+  never shown again.
+</p>
+
+{% if check %}
+<div class="panel" style="border-left: 3px solid {{ '#2e7d32' if check.startswith('saved') else '#b3261e' }}; margin-bottom: 22px">
+  {{ check }}
+</div>
+{% endif %}
+
+<div class="grid2">
+  <div>
+    <h2>Current</h2>
+    <div class="panel">
+      <div class="kv">
+        <div class="k">Address</div><div>{{ address }}</div>
+        <div class="k">IMAP host</div><div>{{ host }}</div>
+        <div class="k">App password</div>
+        <div><span class="pill {{ 'apply' if stored else 'ask' }}">{{ 'stored' if stored else 'missing' }}</span></div>
+        <div class="k">Job-alert source</div>
+        <div><span class="pill {{ 'apply' if alerts_enabled else 'stage' }}">{{ 'enabled' if alerts_enabled else 'off' }}</span></div>
+      </div>
+    </div>
+  </div>
+
+  <div>
+    <h2>Set the app password</h2>
+    <form class="panel" method="post" action="{{ url_for('save_mail') }}">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      <div class="row" style="flex-direction: column; align-items: stretch; gap: 10px">
+        <input name="address" value="{{ address }}" placeholder="Gmail address">
+        <input name="app_password" type="password" autocomplete="off"
+               placeholder="16-character Gmail app password" required>
+        <button type="submit">Save and test</button>
+      </div>
+    </form>
+    <div class="small muted" style="margin-top: 12px">
+      Google will not accept your normal password here. Turn on 2-Step
+      Verification, then create an app password at
+      <a href="https://myaccount.google.com/apppasswords" target="_blank" rel="noopener">myaccount.google.com/apppasswords</a>
+      (name it “Jobhunter”), and paste the 16 characters above. It is tested with a
+      real IMAP login before it is stored, so a wrong one is rejected rather than
+      saved.
+    </div>
+  </div>
+</div>
+
+{% endblock %}

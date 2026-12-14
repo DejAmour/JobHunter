@@ -112,3 +112,53 @@ def test_a_title_line_with_no_link_is_not_a_job():
         "Some other paragraph with no link\n",
     )
     assert alerts == []
+
+
+def test_a_linkedin_alert_block_is_read_title_company_location():
+    """The real format: three lines per job, then the link, then a rule."""
+    from jobhunter import mailbox
+
+    body = (
+        "Hi Jed,\n"
+        "Susquehanna International Group is hiring for a Quantitative Systematic "
+        "Trading Internship: Summer 2027 role. This is based on your alert for 'grad'.\n"
+        "Quantitative Systematic Trading Internship: Summer 2027\n"
+        "Susquehanna International Group\n"
+        "London\n"
+        "This company is actively hiring\n"
+        "View job: https://www.linkedin.com/comm/jobs/view/4438419109/?trackingId=x\n"
+        "---------------------------------------------------------\n"
+        "Quantitative Systematic Trader - Graduate: 2027\n"
+        "Susquehanna International Group\n"
+        "London\n"
+        "2 connections\n"
+        "View job: https://www.linkedin.com/comm/jobs/view/4438409729/?trackingId=y\n"
+        "---------------------------------------------------------\n"
+        "You are receiving LinkedIn job alerts.\n"
+        "Unsubscribe: https://www.linkedin.com/comm/mypreferences/u/emailunsub\n"
+    )
+
+    alerts = mailbox.extract_alert("Quantitative Trading: new jobs for you", body)
+
+    assert [(a.title, a.company, a.location) for a in alerts] == [
+        (
+            "Quantitative Systematic Trading Internship: Summer 2027",
+            "Susquehanna International Group",
+            "London",
+        ),
+        ("Quantitative Systematic Trader - Graduate: 2027", "Susquehanna International Group", "London"),
+    ]
+    assert all("emailunsub" not in a.url for a in alerts)
+
+
+def test_an_indeed_alert_one_liner_is_split():
+    from jobhunter import mailbox
+
+    body = (
+        "Investment Analyst at Gamma Partners - London\n"
+        "https://uk.indeed.com/rc/clk?jk=abc123&from=ja\n"
+    )
+    alerts = mailbox.extract_alert("Indeed Job Alert", body)
+    assert [(a.title, a.company, a.location) for a in alerts] == [
+        ("Investment Analyst", "Gamma Partners", "London")
+    ]

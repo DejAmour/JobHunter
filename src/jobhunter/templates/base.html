@@ -169,6 +169,7 @@
       <a href="{{ url_for('coverage') }}" class="{{ 'active' if request.endpoint == 'coverage' }}">Coverage</a>
       <a href="{{ url_for('applications') }}" class="{{ 'active' if request.endpoint in ('applications','application') }}">Applications</a>
       <a href="{{ url_for('employers') }}" class="{{ 'active' if request.endpoint == 'employers' }}">Employers</a>
+      <a href="{{ url_for('mail_settings') }}" class="{{ 'active' if request.endpoint == 'mail_settings' }}">Mail</a>
       <a href="{{ url_for('outreach') }}" class="{{ 'active' if request.endpoint == 'outreach' }}">Outreach</a>
       <a href="{{ url_for('cvs_page') }}" class="{{ 'active' if request.endpoint == 'cvs_page' }}">CVs</a>
     </nav>

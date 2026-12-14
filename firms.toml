@@ -436,7 +436,6 @@ country = "uk"
 [[firms]]
 name = "Job alert emails"
 ats = "alerts"
-enabled = false
 hints = ["linkedin", "indeed"]
 since_days = 7
 country = "uk"

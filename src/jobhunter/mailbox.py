@@ -227,7 +227,15 @@ class Alert:
 _NOT_A_JOB = re.compile(
     r"unsubscribe|manage (?:your )?(?:alerts|preferences|settings)|view (?:all|more) jobs|"
     r"privacy|terms|copyright|you are receiving|update your (?:profile|preferences)|"
-    r"see all jobs|email settings",
+    r"see all jobs|email settings|this email was intended|learn why we included",
+    re.I,
+)
+
+#: Filler between the jobs in a LinkedIn alert: a greeting, a sentence, a badge.
+_NOISE = re.compile(
+    r"job alert|new jobs? match|matches your|preferences|^hi [a-z]+|is hiring for|"
+    r"based on your alert|actively hiring|^\d+ connections?$|^view job|^easy apply|"
+    r"^featured$|^this company|^apply with|^be an early applicant",
     re.I,
 )
 
@@ -245,44 +253,61 @@ _JOB_LINK = re.compile(
 def extract_alert(subject: str, text: str) -> list[Alert]:
     """Jobs named in a job-alert email, in the order they appear.
 
-    LinkedIn and Indeed both write "Title at Company" followed by a link, or
-    "Title - Company - Location" on its own line followed by "View job: url".
-    Only lines with a job-looking link are kept, so the alert's own footer
-    (unsubscribe, settings) cannot become a posting.
+    LinkedIn writes one block per job, then the link:
+
+        Quantitative Systematic Trader - Graduate: 2027
+        Susquehanna International Group
+        London
+        This company is actively hiring
+        View job: https://www.linkedin.com/comm/jobs/view/4438409729/...
+
+    Indeed often writes "Title at Company - Location" on one line instead.
+    Both are handled: the lines before a job link are the job, and the first
+    three are read as title, company and location (one line is split on its
+    separators). Only lines with a job-looking link become a posting, so the
+    alert's footer cannot.
     """
     alerts: list[Alert] = []
-    pending: tuple[str, str, str] | None = None
+    buffer: list[str] = []
+    seen: set[str] = set()
     for raw in (text or "").splitlines():
         line = " ".join(raw.split())
-        if not line:
+        if not line or set(line) <= {"-", "–", " "}:
             continue
         link = LINK.search(line)
         if link:
             url = link.group(0).rstrip(".,")
-            if not _JOB_LINK.search(url) or _NOT_A_JOB.search(line):
-                continue
-            if pending is None:
-                # "View job: url" with nothing before it: take the nearest
-                # preceding line that looks like a title.
-                continue
-            title, company, location = pending
-            alerts.append(
-                Alert(title=title, company=company, location=location, url=url,
-                      subject=subject)
-            )
-            pending = None
+            if _JOB_LINK.search(url) and not _NOT_A_JOB.search(line):
+                alert = _alert_from(buffer, url, subject)
+                if alert is not None and alert.url not in seen:
+                    seen.add(alert.url)
+                    alerts.append(alert)
+            buffer = []
             continue
-        if _NOT_A_JOB.search(line):
+        if _NOT_A_JOB.search(line) or _NOISE.search(line) or line.endswith("."):
             continue
-        match = _JOB_LINE.match(line)
-        if match:
-            rest = [part.strip() for part in re.split(r"\s*[-–|]\s*", match.group("rest")) if part.strip()]
-            company = rest[0] if rest else ""
-            location = ", ".join(rest[1:]) if len(rest) > 1 else ""
-            if company.lower().startswith("at "):
-                company = company[3:]
-            pending = (match.group("title").strip(), company, location)
+        buffer.append(line)
+        del buffer[:-4]
     return alerts
+
+
+def _alert_from(lines: list[str], url: str, subject: str) -> Alert | None:
+    """Title, company and location from the lines just above a job link."""
+    if not lines:
+        return None
+    title, company, location = lines[0], "", ""
+    match = _JOB_LINE.match(lines[0])
+    if len(lines) == 1 and match:
+        title = match.group("title").strip()
+        parts = [p.strip() for p in re.split(r"\s*[-–|]\s*", match.group("rest")) if p.strip()]
+        company = parts[0] if parts else ""
+        location = ", ".join(parts[1:]) if len(parts) > 1 else ""
+    else:
+        company = lines[1] if len(lines) > 1 else ""
+        location = lines[2] if len(lines) > 2 else ""
+    if company.lower().startswith("at "):
+        company = company[3:]
+    return Alert(title=title, company=company, location=location, url=url, subject=subject)
 
 
 def alert_postings(

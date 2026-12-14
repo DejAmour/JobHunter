@@ -230,6 +230,12 @@ The same thing from a terminal, when you want it in a script:
 python -m jobhunter fill --job 2 --hold
 ```
 
+Mail is set up on the **Mail** page: paste a Gmail app password and it is tested
+with a real IMAP login before it is stored in the Windows Credential Manager.
+Once stored, the `alerts` source in `firms.toml` reads LinkedIn and Indeed
+job-alert emails out of the inbox (read-only, BODY.PEEK, nothing marked read) and
+turns them into postings.
+
 ### Filling the form
 
 ```
@@ -436,8 +442,7 @@ relative form against the discovery date — the page still shows the employer's
 own wording.
 
 **Read the boards now** re-runs discovery in the background and shows each
-board's line as it arrives ("67 listed, 14 match title, 3 new, 3 already known").
-The three numbers matter: *new* is what will appear in the list, *already known*
+board's line as it arrives ("67 listed, 14 match title, 3 new, 3 already known").The three numbers matter: *new* is what will appear in the list, *already known*
 is an advert that is still live but was stored before. A board reporting "0 in
 scope" is not the same as a board with nothing for you. The run writes to the
 same store as everything else, so the list is up to date the moment it finishes;
