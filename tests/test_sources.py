@@ -146,3 +146,85 @@ def test_oracle_is_detected_from_a_candidate_experience_url():
         "host": "jpmc.fa.oraclecloud.com",
         "site": "CX_1001",
     }
+
+
+def test_trackr_solves_the_proof_of_work_and_reads_every_type(monkeypatch):
+    import hashlib
+
+    calls = []
+    challenge = "abc123"
+
+    def fake_json(url, *, body=None, headers=None, retries=4):
+        calls.append((url, body, headers or {}))
+        if url.endswith("/sessions/challenge"):
+            return {"challenge": challenge, "bits": 8, "expiresInSeconds": 120}
+        if url.endswith("/sessions/mint"):
+            nonce = body["nonce"]
+            digest = hashlib.sha256(f"{challenge}:{nonce}".encode()).hexdigest()
+            assert digest.startswith("00"), digest
+            return {"sessionId": "session-1"}
+        return {
+            "programmes": [
+                {
+                    "name": "2027 Investment Graduate Programme",
+                    "companyId": "acme",
+                    "company": {
+                        "name": "Acme Capital",
+                        "description": "An asset manager.",
+                        "sponsorsVisa": "No",
+                    },
+                    "url": "https://acme.example/jobs/1",
+                    "categories": ["Asset Management"],
+                    "divisions": [],
+                    "locations": ["London"],
+                    "openingDate": "2026-09-01T00:00:00.000Z",
+                    "cv": True,
+                    "coverLetter": "Optional",
+                    "type": "graduate-programmes",
+                    "season": "2027",
+                    "region": "UK",
+                }
+            ]
+        }
+
+    monkeypatch.setattr(sources, "_json", fake_json)
+    source = sources.build(
+        {"name": "Trackr", "ats": "trackr", "types": ["graduate-programmes", "summer-internships"]}
+    )
+    postings = source.list()
+
+    assert len(postings) == 2
+    assert postings[0].company == "Acme Capital"
+    assert postings[0].url == "https://acme.example/jobs/1"
+    assert postings[0].department == "Asset Management"
+    assert postings[0].posted_at == "2026-09-01"
+    # One challenge and one mint for the run, then one read per programme type.
+    assert sum(1 for url, _, _ in calls if url.endswith("/sessions/challenge")) == 1
+    assert sum(1 for url, _, _ in calls if "/programmes?" in url) == 2
+    assert all(
+        headers.get("sessionid") == "session-1"
+        for url, _, headers in calls
+        if "/programmes?" in url
+    )
+
+
+def test_trackr_says_which_fields_carry_its_meaning():
+    assert "department" in sources.Trackr.title_fields
+
+
+def test_match_text_reads_what_the_source_declares():
+    from jobhunter import discover
+
+    posting = sources.Posting(
+        company="Acme",
+        title="2027 Analyst Programme",
+        location="London",
+        url="https://acme.example/1",
+        source="trackr",
+        department="Asset Management / Risk",
+    )
+    assert discover.match_text(posting, sources.Trackr()) == (
+        "2027 Analyst Programme Asset Management / Risk"
+    )
+    # Every other board is matched on the title alone, as before.
+    assert discover.match_text(posting, sources.Greenhouse()) == "2027 Analyst Programme"

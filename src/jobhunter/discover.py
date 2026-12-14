@@ -202,6 +202,16 @@ def _norm(text: str) -> str:
     return re.sub(r"[^a-z0-9 ]+", " ", text.lower()).strip()
 
 
+def match_text(posting, source) -> str:
+    """The text the title filter reads for one posting.
+
+    Titles are the default. A curated board (Trackr) puts the meaning in its
+    categories, so it says which fields to read instead of pretending the title
+    says it.
+    """
+    fields = getattr(source, "title_fields", ("title",))
+    return " ".join(str(getattr(posting, field_name, "") or "") for field_name in fields)
+
 def title_matches(title: str, terms: tuple[str, ...]) -> bool:
     flat = f" {_norm(title)} "
     return any(f" {_norm(term)}" in flat for term in terms if term.strip())
@@ -326,10 +336,12 @@ def run(
 
         result.seen = len(postings)
         kept = []
+        # Which parts of a posting the title filter reads. Trackr's programme
+        # titles are "2027 Analyst Programme"; its categories carry the meaning.
         for posting in postings:
             if not posting.url or not posting.title:
                 continue
-            if not title_matches(posting.title, filters.title_terms):
+            if not title_matches(match_text(posting, source), filters.title_terms):
                 continue
             result.after_title += 1
             if is_excluded_company(posting.company or name, filters):

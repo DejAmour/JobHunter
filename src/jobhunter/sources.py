@@ -20,11 +20,13 @@ returns the same ``Posting``.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
+import uuid
 from pathlib import Path
 from dataclasses import dataclass
 from typing import Any
@@ -52,15 +54,17 @@ class SourceError(RuntimeError):
     pass
 
 
-def _request(url: str, *, body: dict | None = None, retries: int = 4) -> str:
+def _request(
+    url: str, *, body: dict | None = None, headers: dict | None = None, retries: int = 4
+) -> str:
     data = json.dumps(body).encode() if body is not None else None
-    headers = {"user-agent": USER_AGENT, "accept": "application/json"}
+    merged = {"user-agent": USER_AGENT, "accept": "application/json", **(headers or {})}
     if data is not None:
-        headers["content-type"] = "application/json"
+        merged.setdefault("content-type", "application/json")
 
     last: Exception | None = None
     for attempt in range(retries):
-        request = urllib.request.Request(url, data=data, headers=headers)
+        request = urllib.request.Request(url, data=data, headers=merged)
         try:
             with urllib.request.urlopen(request, timeout=TIMEOUT) as response:
                 return response.read().decode("utf-8", errors="replace")
@@ -90,8 +94,8 @@ def _retry_after(error: urllib.error.HTTPError) -> float | None:
         return None
 
 
-def _json(url: str, *, body: dict | None = None, retries: int = 4) -> Any:
-    return json.loads(_request(url, body=body, retries=retries))
+def _json(url: str, *, body: dict | None = None, headers: dict | None = None, retries: int = 4) -> Any:
+    return json.loads(_request(url, body=body, headers=headers, retries=retries))
 
 
 class Source:
@@ -387,6 +391,148 @@ class Oracle(Source):
             or detail.get("ShortDescriptionStr")
             or posting.description
         )
+
+
+def _solve(challenge: str, bits: int) -> str:
+    """A nonce whose sha256("<challenge>:<nonce>") has ``bits`` leading zero bits.
+
+    This is hashcash, the rate limit Trackr's API uses: the work is trivial for
+    one client and expensive for a flood. 16 bits is tens of thousands of hashes.
+    """
+    zeros = "0" * max(1, bits // 4)
+    nonce = 0
+    while True:
+        digest = hashlib.sha256(f"{challenge}:{nonce}".encode()).hexdigest()
+        if digest.startswith(zeros):
+            return str(nonce)
+        nonce += 1
+
+
+class Trackr(Source):
+    """Trackr's UK programme tracker, read through its own JSON API.
+
+    It is the one source that is *about* graduate schemes, internships,
+    placements and spring weeks rather than a general board that happens to
+    carry them, so a graduate programme is the normal case here.
+
+    The API is protected by a proof of work, not a CAPTCHA: the server sends a
+    challenge and a bit count, the client finds a nonce with that many leading
+    zero bits, and mints a short session. One mint serves every programme type
+    in a run.
+    """
+
+    name = "trackr"
+    API = "https://api.the-trackr.com"
+    TYPES = (
+        "graduate-programmes",
+        "summer-internships",
+        "off-cycle-internships",
+        "industrial-placements",
+        "spring-weeks",
+    )
+    #: The programme's categories ("Asset Management", "Risk") are the useful
+    #: words; the title is often just "2027 Analyst Programme".
+    title_fields = ("title", "department")
+    HEADERS = {
+        "accept": "application/json, text/plain, */*",
+        "origin": "https://app.the-trackr.com",
+        "referer": "https://app.the-trackr.com/",
+        "clientbuilddate": "2026-12-14",
+        "clientplatform": "web",
+        "clientversion": "0.1.1131",
+    }
+
+    def __init__(
+        self,
+        company: str = "",
+        region: str = "UK",
+        industry: str = "Finance",
+        season: str = "2027",
+        types: list[str] | None = None,
+        **options: Any,
+    ) -> None:
+        super().__init__(company, **options)
+        self.region = region
+        self.industry = industry
+        self.season = season
+        self.types = tuple(types or self.TYPES)
+        self._session = ""
+
+    def _mint(self) -> str:
+        challenge = _json(f"{self.API}/sessions/challenge", body={}, headers=self.HEADERS)
+        nonce = _solve(str(challenge.get("challenge", "")), int(challenge.get("bits", 16)))
+        minted = _json(
+            f"{self.API}/sessions/mint",
+            body={
+                "challenge": challenge.get("challenge", ""),
+                "nonce": nonce,
+                "sessionId": str(uuid.uuid4()),
+            },
+            headers=self.HEADERS,
+        )
+        return str(minted.get("sessionId", ""))
+
+    def _programmes(self, kind: str) -> list[dict]:
+        if not self._session:
+            self._session = self._mint()
+        query = urllib.parse.urlencode(
+            {
+                "region": self.region,
+                "industry": self.industry,
+                "season": self.season,
+                "type": kind,
+            }
+        )
+        data = _json(
+            f"{self.API}/programmes?{query}",
+            headers={
+                **self.HEADERS,
+                "sessionid": self._session,
+                "requesttimestamp": str(int(time.time())),
+            },
+        )
+        return data.get("programmes") or []
+
+    def list(self) -> list[Posting]:
+        out: list[Posting] = []
+        for kind in self.types:
+            for row in self._programmes(kind):
+                company = row.get("company") or {}
+                name = (company.get("name") or row.get("companyId") or "").strip()
+                categories = [str(c) for c in row.get("categories") or []]
+                divisions = [str(d) for d in row.get("divisions") or []]
+                description = _trackr_text(row, company)
+                out.append(
+                    Posting(
+                        company=name,
+                        title=(row.get("name") or "").strip(),
+                        location=", ".join(row.get("locations") or []) or "United Kingdom",
+                        url=row.get("url") or company.get("careersSite") or "",
+                        source=self.name,
+                        description=description,
+                        department=" / ".join(categories + divisions),
+                        posted_at=(row.get("openingDate") or "")[:10] or None,
+                    )
+                )
+            time.sleep(PAUSE)
+        return out
+
+
+def _trackr_text(row: dict, company: dict) -> str:
+    """What the API says about a programme, as plain text for screening."""
+    bits = [
+        f"{str(row.get('type', '')).replace('-', ' ').title()} for {row.get('season', '')} "
+        f"in {row.get('region', '')}.",
+        "Categories: " + ", ".join(row.get("categories") or []),
+        "Divisions: " + ", ".join(row.get("divisions") or []),
+        "CV required." if row.get("cv") else "",
+        f"Cover letter: {row['coverLetter']}." if row.get("coverLetter") else "",
+        f"Visa sponsorship: {company['sponsorsVisa']}." if company.get("sponsorsVisa") else "",
+        f"Opens: {(row.get('openingDate') or '')[:10]}." if row.get("openingDate") else "",
+        f"Closes: {(row.get('closingDate') or '')[:10]}." if row.get("closingDate") else "",
+        company.get("description") or "",
+    ]
+    return " ".join(bit for bit in bits if bit).strip()
 
 
 class Seek(Source):
@@ -983,6 +1129,7 @@ KINDS = {
     "ashby": Ashby,
     "workday": Workday,
     "oracle": Oracle,
+    "trackr": Trackr,
     "seek": Seek,
     "smartrecruiters": SmartRecruiters,
     "adzuna": Adzuna,

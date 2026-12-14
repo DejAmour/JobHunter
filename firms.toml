@@ -138,6 +138,8 @@ keywords = [
   "performance analyst",
   "credit analyst",
   "asset allocation",
+  "graduate investment analyst",
+  "investment internship",
 ]
 country = "au"
 
@@ -164,6 +166,8 @@ keywords = [
   "portfolio analyst",
   "investment risk analyst",
   "fund research analyst",
+  "graduate investment analyst",
+  "investment internship",
 ]
 
 [[firms]]
@@ -178,6 +182,7 @@ keywords = [
   "investment analyst",
   "portfolio analyst",
   "investment risk analyst",
+  "graduate investment analyst",
 ]
 
 # --- JobSpy: Indeed, through a maintained library -------------------------
@@ -198,6 +203,9 @@ keywords = [
   "investment risk analyst",
   "fund research analyst",
   "performance analyst",
+  "graduate investment analyst",
+  "investment internship",
+  "credit risk analyst",
 ]
 
 [[firms]]
@@ -210,6 +218,8 @@ keywords = [
   "investment analyst",
   "portfolio analyst",
   "investment risk analyst",
+  "graduate investment analyst",
+  "investment internship",
 ]
 
 # --- Aggregators ----------------------------------------------------------
@@ -234,6 +244,9 @@ keywords = [
   "fund research analyst",
   "performance attribution analyst",
   "credit analyst",
+  "investment internship",
+  "graduate risk analyst",
+  "trading analyst",
 ]
 
 [[firms]]
@@ -247,6 +260,7 @@ keywords = [
   "investment risk analyst",
   "fund research analyst",
   "credit analyst",
+  "graduate investment analyst",
 ]
 
 [[firms]]
@@ -260,6 +274,8 @@ keywords = [
   "fund research",
   "performance analyst",
   "credit analyst",
+  "graduate investment analyst",
+  "investment internship",
 ]
 
 # --- Data, index and research houses (adjacent roles) ---------------------
@@ -409,4 +425,14 @@ name = "JPMorgan"
 ats = "oracle"
 host = "jpmc.fa.oraclecloud.com"
 site = "CX_1001"
+country = "uk"
+
+# --- Graduate and internship tracker --------------------------------------
+
+[[firms]]
+name = "Trackr (UK finance programmes)"
+ats = "trackr"
+region = "UK"
+industry = "Finance"
+season = "2027"
 country = "uk"
